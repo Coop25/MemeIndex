@@ -1668,6 +1668,7 @@ func audiobookJSON(record audiobooks.Record) map[string]any {
 	if record.CoverPath != "" {
 		payload["cover_url"] = "/audiobook-cover/" + record.ID
 	}
+	payload["chapter_count"] = len(record.Chapters)
 	if len(record.Chapters) > 0 {
 		payload["chapters"] = record.Chapters
 	}
@@ -1681,8 +1682,14 @@ func audiobookJSON(record audiobooks.Record) map[string]any {
 	return payload
 }
 
+// audiobookWithProgressJSON is one /api/audiobooks list entry. It never
+// carries chapters, only chapter_count: they were about 83% of the full
+// list's bytes and only the player uses them, which fetches
+// /api/audiobooks/{id} for them when a book opens.
 func audiobookWithProgressJSON(item audiobooks.WithProgress) map[string]any {
 	payload := audiobookJSON(item.Record)
+	delete(payload, "chapters")
+	payload["chapter_count"] = item.ChapterCount
 	payload["position_seconds"] = item.PositionSeconds
 	payload["is_favorite"] = item.IsFavorite
 	if !item.ProgressAt.IsZero() {

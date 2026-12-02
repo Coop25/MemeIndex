@@ -900,6 +900,10 @@ async function openAudiobookPlayer(item) {
   audio.pause();
   cancelSleepTimer({ silent: true });
   resetAudiobookStreamRecovery();
+  // A library list entry has no chapters, only chapter_count; they are
+  // fetched below and filled in when they land. Until then the player shows
+  // the book as having none (no chapter list, chapter buttons off, a
+  // book-wide seek bar) rather than an empty or half-drawn list.
   const chapters = normalizeAudiobookChapters(item.chapters || [], item.duration_seconds || 0);
   state.audiobooks.player = { id: item.id, streamUrl: item.stream_url, chapters, durationSeconds: item.duration_seconds || 0, bookmarks: [] };
 
@@ -1030,7 +1034,37 @@ async function openAudiobookPlayer(item) {
   audiobookSyncActive = true;
   getAudiobookSyncWorker();
 
+  if (audiobookChaptersNotLoaded(item)) {
+    loadAudiobookPlayerChapters(state.audiobooks.player).catch((error) => console.error(error));
+  }
   fetchAudiobookBookmarks(item.id).catch((error) => console.error(error));
+}
+
+// audiobookChaptersNotLoaded reports whether item still lacks the chapters
+// its book has. /api/audiobooks list entries carry only chapter_count, as the
+// chapters were most of the list's bytes; a book's own record
+// (/api/audiobooks/<id>) has them all, and its chapter_count is 0 when there
+// are none.
+function audiobookChaptersNotLoaded(item) {
+  return !Array.isArray(item.chapters) && item.chapter_count !== 0;
+}
+
+// loadAudiobookPlayerChapters fetches the open book's record for its
+// chapters and fills them into the player: the chapter list and its toggle,
+// the chapter buttons and label, the chapter-relative seek bar and the lock
+// screen's previous/next track. Playback does not wait for it. player is the
+// state.audiobooks.player it was started for; a reply that lands after that
+// player was replaced (another book, or this one reopened) or closed is
+// dropped.
+async function loadAudiobookPlayerChapters(player) {
+  const record = await fetchAudiobookJSON(`/api/audiobooks/${encodeURIComponent(player.id)}`);
+  if (!record || state.audiobooks.player !== player) return;
+  const chapters = normalizeAudiobookChapters(record.chapters || [], record.duration_seconds || player.durationSeconds || 0);
+  if (chapters.length === 0) return;
+  player.chapters = chapters;
+  renderAudiobookPlayerChapters(chapters);
+  updateAudiobookMediaSessionChapterHandlers(true);
+  updateAudiobookPlayerProgressUI();
 }
 
 function renderAudiobookPlayerMeta(item) {
@@ -1043,7 +1077,8 @@ function renderAudiobookPlayerMeta(item) {
     ["Size", formatSize(item.size_bytes || 0)],
     ["Duration", item.duration_seconds > 0 ? formatMediaTime(item.duration_seconds) : "Unknown"],
   ];
-  if (item.chapters?.length) rows.push(["Chapters", String(item.chapters.length)]);
+  const chapterCount = Array.isArray(item.chapters) ? item.chapters.length : Number(item.chapter_count) || 0;
+  if (chapterCount) rows.push(["Chapters", String(chapterCount)]);
   if (item.tags?.length) rows.push(["Tags", item.tags.join(", ")]);
   audiobookPlayerMeta.innerHTML = rows
     .filter(([, value]) => value)
