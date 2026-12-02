@@ -422,3 +422,43 @@ test("rendering a Home row hides and loads its cards at once, before any frame",
   assert.ok(loaded > 0 && loaded < 16, `${loaded} of 24 previews load`);
   assert.ok(row.children.some((card) => card.hidden), "the cards past the row are hidden already");
 });
+
+// ---- Grid cards -------------------------------------------------------------
+
+test("grid video posters load lazily and decode off the main thread", () => {
+  const context = vm.createContext(domGlobals());
+  vm.runInContext(extractAll(source, ["escapeHTML", "pickIcon", "buildPreview"]), context);
+  const poster = context.buildPreview(video("a"));
+  assert.ok(poster instanceof FakeImage);
+  assert.equal(poster.loading, "lazy");
+  assert.equal(poster.decoding, "async");
+  assert.equal(poster.srcLog[0].loading, "lazy", "lazy is set before the source");
+});
+
+test("a grid card builds its preview once", () => {
+  const parts = {
+    ".meme-card": new FakeNode("article"),
+    ".card-hitarea": new FakeNode("button"),
+    ".preview-frame": new FakeNode("div"),
+    ".favorite-button": new FakeNode("button"),
+    ".tag-list": new FakeNode("div"),
+    ".card-copy-link": new FakeNode("button"),
+  };
+  const context = vm.createContext({
+    ...domGlobals(),
+    cardTemplate: { content: { cloneNode: () => ({ querySelector: (selector) => parts[selector] }) } },
+  });
+  vm.runInContext(`
+    var built = 0;
+    function buildPreview() { built += 1; return document.createElement("img"); }
+    function applyFavoriteStateToButton() {}
+    function canView() { return true; }
+    function fitCardToPreviewRatio() {}
+  `, context);
+  vm.runInContext(extractAll(source, ["previewKindForMeme", "updateMemeCardElement", "buildMemeCardElement"]), context);
+  const card = context.buildMemeCardElement(video("a"));
+  assert.equal(card, parts[".meme-card"]);
+  assert.equal(vm.runInContext("built", context), 1);
+  assert.equal(parts[".preview-frame"].children.length, 1);
+  assert.equal(parts[".preview-frame"].firstElementChild.dataset.previewSrc, "/thumbnails/a.jpg");
+});
