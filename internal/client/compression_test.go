@@ -88,7 +88,7 @@ func TestAssetCompressionSkipsNonCompressibleAndOptOut(t *testing.T) {
 		rangeHeader string
 		status      int
 	}{
-		{name: "json api body", contentType: "application/json", accept: "gzip", method: http.MethodGet, status: 200},
+		{name: "json off the API allow-list", contentType: "application/json", accept: "gzip", method: http.MethodGet, status: 200},
 		{name: "png", contentType: "image/png", accept: "gzip", method: http.MethodGet, status: 200},
 		{name: "no gzip offered", contentType: "text/css", accept: "identity", method: http.MethodGet, status: 200},
 		{name: "gzip disabled by q=0", contentType: "text/css", accept: "gzip;q=0", method: http.MethodGet, status: 200},
@@ -152,5 +152,192 @@ func TestStaticAssetHandlerMarksFingerprintedURLsImmutable(t *testing.T) {
 	handler.ServeHTTP(plain, httptest.NewRequest(http.MethodGet, "/static/app.js", nil))
 	if cc := plain.Header().Get("Cache-Control"); cc != "private, no-cache" {
 		t.Fatalf("unfingerprinted asset Cache-Control = %q, want revalidation", cc)
+	}
+}
+
+// jsonOfSize answers through writeJSON, as the API handlers do, with a body
+// of about size bytes.
+func jsonOfSize(size int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"pad": strings.Repeat("a", max(size-12, 0))})
+	})
+}
+
+// textOfSize answers with a compressible non-JSON type, to show that an API
+// path off the allow-list is never compressed whatever it answers with.
+func textOfSize(size int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(newBody(size))
+	})
+}
+
+func gzipGet(t *testing.T, handler http.Handler, method, target string) *http.Response {
+	t.Helper()
+	req := httptest.NewRequest(method, target, nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br")
+	return serveThrough(t, handler, req)
+}
+
+func TestAssetCompressionGzipsAllowListedJSON(t *testing.T) {
+	for _, target := range []string{
+		"/api/memes?limit=100&sort=newest",
+		"/api/dashboard",
+		"/api/tags?q=cat",
+		"/api/tags/popular",
+		"/api/audiobooks?limit=48",
+		"/api/audiobooks/0192f1c2-0000-7000-8000-000000000001",
+		"/api/audiobooks/stats/overview",
+		"/api/audiobook-series",
+		"/api/audiobook-series/suggestions",
+		"/api/admin/dashboard",
+		"/api/admin/audit-logs",
+		"/api/admin/tag-hygiene?view=pairs",
+		"/api/admin/storage",
+		"/api/admin/user-activity",
+		"/api/admin/audiobooks?page=1",
+	} {
+		t.Run(target, func(t *testing.T) {
+			raw := httptest.NewRecorder()
+			jsonOfSize(8192).ServeHTTP(raw, httptest.NewRequest(http.MethodGet, target, nil))
+
+			resp := gzipGet(t, jsonOfSize(8192), http.MethodGet, target)
+			if got := resp.Header.Get("Content-Encoding"); got != "gzip" {
+				t.Fatalf("Content-Encoding = %q, want gzip", got)
+			}
+			if resp.Header.Get("Content-Length") != "" {
+				t.Fatal("Content-Length must be dropped when the body is re-encoded")
+			}
+			if vary := resp.Header.Get("Vary"); !strings.Contains(strings.ToLower(vary), "accept-encoding") {
+				t.Fatalf("Vary = %q, want it to include Accept-Encoding", vary)
+			}
+			gzr, err := gzip.NewReader(resp.Body)
+			if err != nil {
+				t.Fatalf("gzip.NewReader: %v", err)
+			}
+			got, err := io.ReadAll(gzr)
+			if err != nil {
+				t.Fatalf("read gzip body: %v", err)
+			}
+			if !bytes.Equal(got, raw.Body.Bytes()) {
+				t.Fatal("decompressed body does not match the handler's JSON")
+			}
+		})
+	}
+}
+
+// Under about a kilobyte gzip saves next to nothing, so small JSON (the home
+// tab's new-meme probe, say) goes out as it is, Content-Length intact.
+func TestAssetCompressionLeavesSmallJSONAlone(t *testing.T) {
+	resp := gzipGet(t, jsonOfSize(200), http.MethodGet, "/api/dashboard?probe=newest")
+	if got := resp.Header.Get("Content-Encoding"); got != "" {
+		t.Fatalf("Content-Encoding = %q, want none for a small body", got)
+	}
+	if resp.Header.Get("Content-Length") == "" {
+		t.Fatal("an uncompressed JSON body keeps its Content-Length")
+	}
+}
+
+// Everything under /api/ that is not on the allow-list bypasses the
+// compressor whatever its type, the secret-bearing endpoints above all.
+func TestAssetCompressionNeverCompressesAPIPathsOffTheAllowList(t *testing.T) {
+	for _, target := range []string{
+		"/api/admin/shares",
+		"/api/admin/shares/meme-1",
+		"/api/admin/migration",
+		"/api/admin/migration/token",
+		"/api/migration/export",
+		"/api/migration/info",
+		"/api/admin/backup/status",
+		"/api/admin/backup/download",
+		"/api/memes/random?session_id=abc",
+		"/api/memes/meme-1",
+		"/api/memes/meme-1/share",
+		"/api/auth/session",
+		"/api/users",
+		"/api/audiobooks/book-1/bookmarks",
+		"/api/audiobooks/book-1/progress",
+		"/api/audiobooks/uploads",
+		"/api/audiobooks/uploads/upload-1",
+		"/api/audiobooks/stats",
+	} {
+		for name, handler := range map[string]http.Handler{"json": jsonOfSize(8192), "text": textOfSize(8192)} {
+			t.Run(target+" "+name, func(t *testing.T) {
+				resp := gzipGet(t, handler, http.MethodGet, target)
+				if got := resp.Header.Get("Content-Encoding"); got != "" {
+					t.Fatalf("Content-Encoding = %q, want none off the allow-list", got)
+				}
+			})
+		}
+	}
+}
+
+func TestAssetCompressionOnlyCompressesGETJSON(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead} {
+		t.Run(method, func(t *testing.T) {
+			resp := gzipGet(t, jsonOfSize(8192), method, "/api/memes")
+			if got := resp.Header.Get("Content-Encoding"); got != "" {
+				t.Fatalf("Content-Encoding = %q, want none for %s", got, method)
+			}
+		})
+	}
+}
+
+// A response that asks not to be transformed keeps its bytes even on an
+// allow-listed path, so marking a body secret-bearing is enough on its own.
+func TestAssetCompressionHonoursNoTransform(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		markSecretBearingResponse(w)
+		jsonOfSize(8192).ServeHTTP(w, r)
+	})
+	resp := gzipGet(t, handler, http.MethodGet, "/api/memes")
+	if got := resp.Header.Get("Content-Encoding"); got != "" {
+		t.Fatalf("Content-Encoding = %q, want none for a no-transform response", got)
+	}
+}
+
+// The responses that carry a live share URL, the migration token or a reel
+// token tell every proxy and CDN not to re-encode them, so Cloudflare does
+// not compress them on the visitor's leg either. They keep the private,
+// no-store policy of every /api/ response and the CDN headers stay no-store.
+func TestSecretBearingResponsesForbidTransforms(t *testing.T) {
+	server, _, meme := newShareTestServer(t)
+	server.backup = &portableBackup{}
+	server.config.MigrationSourceEnabled = true
+	routes := AssetCompression(server.Routes())
+
+	for _, tc := range []struct {
+		method, target string
+		status         int
+	}{
+		{http.MethodPost, "/api/memes/" + meme.ID + "/share", http.StatusCreated},
+		{http.MethodGet, "/api/admin/shares", http.StatusOK},
+		{http.MethodGet, "/api/memes/random", http.StatusOK},
+		{http.MethodPost, "/api/admin/migration/token", http.StatusOK},
+	} {
+		t.Run(tc.method+" "+tc.target, func(t *testing.T) {
+			resp := gzipGet(t, routes, tc.method, tc.target)
+			if resp.StatusCode != tc.status {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status = %d, want %d: %s", resp.StatusCode, tc.status, body)
+			}
+			if got := resp.Header.Get("Cache-Control"); got != "private, no-store, max-age=0, no-transform" {
+				t.Fatalf("Cache-Control = %q, want private, no-store and no-transform", got)
+			}
+			for _, name := range []string{"CDN-Cache-Control", "Cloudflare-CDN-Cache-Control"} {
+				if got := resp.Header.Get(name); !strings.Contains(got, "no-store") {
+					t.Fatalf("%s = %q, want no-store", name, got)
+				}
+			}
+			if got := resp.Header.Get("Content-Encoding"); got != "" {
+				t.Fatalf("Content-Encoding = %q, want none", got)
+			}
+		})
+	}
+
+	// An ordinary read keeps the plain /api/ policy and is compressed.
+	resp := gzipGet(t, routes, http.MethodGet, "/api/memes")
+	if got := resp.Header.Get("Cache-Control"); got != "private, no-store, max-age=0" {
+		t.Fatalf("list Cache-Control = %q, want the /api/ default", got)
 	}
 }
