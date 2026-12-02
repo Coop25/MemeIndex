@@ -128,7 +128,10 @@ func (s *PostgresStore) EnsurePreviewAssets(ctx context.Context, step func(work 
 		log.Printf("preview asset backfill: no video or image memes found")
 		return nil
 	}
-	if !step(func() { sweepPreviewFailures(s.previewDir) }) {
+	if !step(func() {
+		sweepPreviewFailures(s.previewDir)
+		sweepStaleThumbnailTemps(s.previewDir)
+	}) {
 		log.Printf("preview asset backfill: stopped before starting")
 		return nil
 	}

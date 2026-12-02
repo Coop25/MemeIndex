@@ -255,3 +255,41 @@ func TestSweepPreviewFailuresClearsExpiredMarkers(t *testing.T) {
 		t.Fatalf("an expired marker was kept (stat err %v)", err)
 	}
 }
+
+// A process killed mid-render leaves its ".thumb-*" temp file behind, hidden
+// from the orphan scan by its leading dot. The backfill clears old ones, and
+// leaves alone a young one an upload may be rendering into right now, the
+// thumbnails themselves, and the failure markers' folder.
+func TestSweepStaleThumbnailTempsClearsAbandonedRenders(t *testing.T) {
+	previewDir := t.TempDir()
+	write := func(name string, age time.Duration) string {
+		t.Helper()
+		path := filepath.Join(previewDir, name)
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-age)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	stalePoster := write(".thumb-111.jpg", 2*staleThumbnailTempAge)
+	staleImage := write(".thumb-222.tmp", 2*staleThumbnailTempAge)
+	rendering := write(".thumb-333.jpg", time.Minute)
+	thumbnail := write("0190a5b0-0000-7000-8000-000000000001.jpg", 2*staleThumbnailTempAge)
+	recordPreviewFailure(previewDir, "broken.mp4")
+
+	sweepStaleThumbnailTemps(previewDir)
+
+	for _, gone := range []string{stalePoster, staleImage} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("abandoned temp %s was kept (stat err %v)", filepath.Base(gone), err)
+		}
+	}
+	for _, kept := range []string{rendering, thumbnail, previewFailurePath(previewDir, "broken.mp4")} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s was swept: %v", filepath.Base(kept), err)
+		}
+	}
+}
