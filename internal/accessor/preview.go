@@ -68,6 +68,69 @@ func runMediaCommandAt(cmd *exec.Cmd, priority mediaPriority) ([]byte, error) {
 	return output.data, err
 }
 
+// runThumbnailFFmpeg runs one ffmpeg thumbnail render. It is a variable so
+// tests can check the arguments and play ffmpeg's part: ffmpeg is only
+// installed in the production image.
+var runThumbnailFFmpeg = func(ctx context.Context, priority mediaPriority, args ...string) ([]byte, error) {
+	return runMediaCommandAt(localMediaCommand(ctx, "ffmpeg", args...), priority)
+}
+
+// errFFmpegNoFrame reports an ffmpeg run that exited cleanly without writing
+// a frame, as a seek past the end of a short clip does.
+var errFFmpegNoFrame = errors.New("ffmpeg wrote no frame")
+
+// ffmpegFailure adds ffmpeg's own diagnostics, if it printed any, to err.
+func ffmpegFailure(err error, output []byte) error {
+	if detail := strings.TrimSpace(string(output)); detail != "" {
+		return fmt.Errorf("ffmpeg: %w: %s", err, detail)
+	}
+	return fmt.Errorf("ffmpeg: %w", err)
+}
+
+// reserveThumbnailTemp creates an empty file beside the thumbnails for ffmpeg
+// to render into. It ends in .jpg because ffmpeg picks its output format from
+// the extension; the leading dot keeps it out of the storage orphan scan.
+func reserveThumbnailTemp(dir string) (string, error) {
+	temp, err := os.CreateTemp(dir, ".thumb-*.jpg")
+	if err != nil {
+		return "", err
+	}
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(temp.Name())
+		return "", err
+	}
+	return temp.Name(), nil
+}
+
+// requireRenderedFrame checks that ffmpeg wrote something to path: when it
+// finds no frame to render, it can exit cleanly and leave the file empty.
+func requireRenderedFrame(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Size() == 0 {
+		return errFFmpegNoFrame
+	}
+	return nil
+}
+
+// installThumbnail renames a finished thumbnail over outputPath, so a request
+// never sees a half-written one: it gets the old file or the new one. The new
+// modification time makes browsers fetch the new file when they next
+// revalidate. On failure the temporary file is removed.
+func installThumbnail(tempPath, outputPath string) error {
+	if err := os.Chmod(tempPath, 0o644); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	if err := os.Rename(tempPath, outputPath); err != nil {
+		_ = os.Remove(tempPath)
+		return err
+	}
+	return nil
+}
+
 type previewAssetResult string
 
 const (
@@ -101,8 +164,10 @@ func decoratePreviewPath(meme *Meme, previewDir string) {
 
 	switch {
 	case strings.HasPrefix(meme.ContentType, "image/"):
-		// A large JPEG or PNG has a downscaled thumbnail for the grid; every
-		// other image (small, animated, undecodable) is its own preview.
+		// An image has a downscaled thumbnail for the grid (an animated GIF,
+		// a still of its first frame) unless it is already small, nothing
+		// could decode it, or no thumbnail came out meaningfully smaller;
+		// those are their own preview.
 		meme.PreviewPath = meme.FilePath
 		if previewDir != "" && thumbnailOnDisk(previewDir, meme.StoredName) {
 			meme.PreviewPath = thumbnailWebPath(meme.StoredName)
@@ -158,7 +223,7 @@ func ensureImagePreviewAsset(uploadDir, previewDir string, meme *Meme) (previewA
 	if err := os.MkdirAll(previewDir, 0o755); err != nil {
 		return previewAssetUnsupported, nil
 	}
-	err := generateImageThumbnail(filepath.Join(uploadDir, meme.StoredName), filepath.Join(previewDir, thumbnailFileName(meme.StoredName)))
+	err := generateImageThumbnail(filepath.Join(uploadDir, meme.StoredName), filepath.Join(previewDir, thumbnailFileName(meme.StoredName)), mediaPriorityNormal)
 	switch {
 	case err == nil:
 		meme.PreviewPath = thumbnailWebPath(meme.StoredName)
