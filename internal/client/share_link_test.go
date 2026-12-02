@@ -346,6 +346,36 @@ func TestLegacyMediaLinkKeepsTheOriginalExtension(t *testing.T) {
 	}
 }
 
+// A legacy preview link for a GIF (or WebP, or sideways photo) was issued as
+// preview.<original extension> while the original was its own preview. Now
+// that such memes get a JPEG thumbnail, that link must keep validating next
+// to the preview.jpg spelling, and nothing else may.
+func TestLegacyPreviewLinkSurvivesANewThumbnail(t *testing.T) {
+	meme := accessor.Meme{
+		OriginalName: "dance.GIF",
+		ContentType:  "image/gif",
+		FilePath:     "/uploads/0190a5b0-0000-7000-8000-000000000001.gif",
+		PreviewPath:  "/thumbnails/0190a5b0-0000-7000-8000-000000000001.jpg",
+	}
+	for _, tc := range []struct {
+		preview bool
+		name    string
+		want    bool
+	}{
+		{true, "preview.jpg", true},
+		{true, "preview.gif", true},
+		{true, "preview.png", false},
+		{true, "shared.gif", false},
+		{false, "shared.gif", true},
+		{false, "shared.jpg", false},
+		{false, "preview.gif", false},
+	} {
+		if got := sharedAssetFileNameMatches(meme, tc.preview, tc.name); got != tc.want {
+			t.Errorf("sharedAssetFileNameMatches(preview=%v, %q) = %v, want %v", tc.preview, tc.name, got, tc.want)
+		}
+	}
+}
+
 // A share close to its expiry must not outlive it at the edge.
 func TestShareLinkEdgeCacheNeverOutlivesTheShare(t *testing.T) {
 	server, store, meme := newShareTestServer(t)
