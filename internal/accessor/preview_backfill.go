@@ -165,6 +165,33 @@ func sweepPreviewFailures(previewDir string) {
 	}
 }
 
+// staleThumbnailTempAge is how old a render's temp file must be before the
+// backfill deletes it. A render finishes or fails within its 30-second
+// ffmpeg timeout, so one this old was left by a process killed mid-render,
+// while a young one may belong to an upload rendering right now.
+const staleThumbnailTempAge = time.Hour
+
+// sweepStaleThumbnailTemps deletes the ".thumb-*" temp files thumbnails are
+// rendered into (reserveThumbnailTemp, generateImageThumbnail) that a process
+// killed mid-render left behind. Their leading dot keeps them out of the
+// storage orphan scan, so nothing else would ever remove them.
+func sweepStaleThumbnailTemps(previewDir string) {
+	entries, err := os.ReadDir(previewDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasPrefix(entry.Name(), ".thumb-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) < staleThumbnailTempAge {
+			continue
+		}
+		_ = os.Remove(filepath.Join(previewDir, entry.Name()))
+	}
+}
+
 // previewBackfillCounts tallies a backfill pass for its log lines.
 type previewBackfillCounts struct {
 	generated, resized, existing, dropped, knownFailures, failed int
