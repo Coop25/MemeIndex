@@ -528,7 +528,9 @@ function buildMemeCardElement(meme) {
   favoriteButton.disabled = !canView();
   favoriteButton.title = canView() ? "" : "You do not have permission to favorite memes";
 
-  previewFrame.appendChild(buildPreview(meme));
+  // updateMemeCardElement below builds the preview, as it finds the frame
+  // empty. Building one here as well would make two media elements per card,
+  // and a poster-less video would fetch its metadata twice.
 
   cardHitarea.addEventListener("click", () => {
     openModal(meme.id);
@@ -776,7 +778,12 @@ function buildPreview(meme) {
 
   if (meme.contentType.startsWith("video/")) {
     if (meme.previewPath) {
+      // Most cards are videos, so their posters need the same lazy loading
+      // as image cards; set before src so the browser waits for the card to
+      // come near the viewport.
       const img = document.createElement("img");
+      img.loading = "lazy";
+      img.decoding = "async";
       img.src = meme.previewPath;
       img.alt = meme.originalName;
       return img;
