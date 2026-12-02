@@ -97,8 +97,12 @@ async function fetchVaultDashboard({ onlyIfNewestChanged = false, keepSpotlight 
 const SPOTLIGHT_QUEUE_SIZE = 5;
 const SPOTLIGHT_HISTORY_LIMIT = 60;
 // `batch` goes up on every Shuffle so a top-up still on its way for the old
-// batch does not land in the new one.
-const spotlight = { history: [], pos: -1, queue: [], fetching: null, exhausted: false, batch: 0 };
+// batch does not land in the new one. `interacted` turns on with the
+// visitor's first play, Next, Previous, Shuffle or Up next pick, and only
+// then may an item start or preload by itself (see renderSpotlight).
+// `released` is set while the stage's media is dropped because the
+// spotlight is out of sight.
+const spotlight = { history: [], pos: -1, queue: [], fetching: null, exhausted: false, batch: 0, interacted: false, released: false };
 
 function loadSpotlightToggle(key) {
 	try {
@@ -122,6 +126,19 @@ function spotlightAutoplayOn() {
 
 function spotlightLoopOn() {
 	return Boolean(homeSpotlightLoop?.checked);
+}
+
+// Records that the visitor has used the spotlight. From then on the Autoplay
+// setting decides whether a new item starts by itself.
+function noteSpotlightInteraction() {
+	spotlight.interacted = true;
+}
+
+// Whether the spotlight can be seen: Home is the view and the reel is not
+// open over it.
+function spotlightOnShow() {
+	const classes = document.body.classList;
+	return classes.contains("home-mode") && !classes.contains("random-reel-open");
 }
 
 function currentSpotlightMeme() {
@@ -218,6 +235,7 @@ function advanceSpotlight(steps = 1) {
 }
 
 async function showNextSpotlight() {
+	noteSpotlightInteraction();
 	if (!advanceSpotlight(1)) {
 		// The queue was empty (a fetch still on its way); wait for it once.
 		await topUpSpotlightQueue();
@@ -228,6 +246,7 @@ async function showNextSpotlight() {
 }
 
 function showPreviousSpotlight() {
+	noteSpotlightInteraction();
 	if (spotlight.pos <= 0) return;
 	spotlight.pos -= 1;
 	renderSpotlight();
@@ -266,10 +285,11 @@ function pauseSpotlightMedia() {
 // The ResizeObserver watching the current spotlight control bar, if any.
 let spotlightControlsObserver = null;
 
-// Stops the spotlight's current player before renderSpotlight replaces it:
-// pauses it, drops its source so the browser stops downloading a file nobody
-// will watch, and stops watching its control bar's size. The old player keeps
-// its listeners, so its controls also ignore events once it is off the stage.
+// Stops the spotlight's current player before renderSpotlight replaces it, or
+// when the spotlight goes out of sight: pauses it, drops its source so the
+// browser stops downloading a file nobody will watch, and stops watching its
+// control bar's size. The old player keeps its listeners, so its controls
+// also ignore events once it is off the stage.
 function retireSpotlightMedia() {
 	spotlightControlsObserver?.disconnect();
 	spotlightControlsObserver = null;
@@ -279,6 +299,23 @@ function retireSpotlightMedia() {
 		media.load();
 	}
 	homeSpotlightStage?.classList.remove("is-playing");
+}
+
+// Keeps the spotlight's media in step with whether it can be seen. Leaving
+// Home, or opening the reel over it, drops the media rather than only pausing
+// it: a paused video can go on buffering, and every byte of that crosses the
+// server's uplink for nothing. Back in sight, the item is put back on its
+// poster, paused; coming back from another view then brings fresh picks from
+// the dashboard anyway.
+function syncSpotlightWithPage() {
+	if (!spotlightOnShow()) {
+		if (!spotlight.released) {
+			retireSpotlightMedia();
+			spotlight.released = true;
+		}
+	} else if (spotlight.released) {
+		renderSpotlight({ quiet: true });
+	}
 }
 
 // Gives a spotlight video or audio element the shared volume preference and
@@ -303,6 +340,9 @@ function prepareSpotlightMedia(media) {
 	// Only one spotlight item plays at a time, and nothing plays behind the
 	// editor or reel.
 	media.addEventListener("play", () => {
+		// Nothing starts by itself before the visitor has used the spotlight,
+		// so the first play is theirs.
+		noteSpotlightInteraction();
 		if (media.dataset.autoMuted !== "true") applyDefaultMediaVolume(media);
 		spotlightMediaElements().forEach((other) => {
 			if (other !== media && !other.paused) other.pause();
@@ -390,9 +430,12 @@ function buildSpotlightControls(player) {
 	return bar;
 }
 
-function renderSpotlight() {
+// quiet puts the item back paused on its poster with nothing preloaded, for
+// when the spotlight comes back into sight (syncSpotlightWithPage).
+function renderSpotlight({ quiet = false } = {}) {
 	if (!homeSpotlight) return;
 	retireSpotlightMedia();
+	spotlight.released = false;
 	const meme = currentSpotlightMeme();
 	homeSpotlight.classList.toggle("is-empty", !meme);
 	if (!meme) {
@@ -405,23 +448,30 @@ function renderSpotlight() {
 	if (stillSrc) homeSpotlightBackdrop.src = stillSrc;
 	else homeSpotlightBackdrop.removeAttribute("src");
 
-	// Videos get a real player with sound and controls; images show the
-	// original rather than the small card thumbnail; audio gets its cover (or
-	// icon) with a player along the bottom.
+	// Until the visitor has used the spotlight, a player shows its poster and
+	// fetches nothing, and nothing starts by itself. The pick is random, so it
+	// is never in the browser's cache: streaming it on every Home visit took
+	// megabytes of the server's uplink away from the posters loading around it.
+	const lively = spotlight.interacted && !quiet && spotlightOnShow();
+
+	// Videos get a real player with sound and controls; images show the card
+	// thumbnail until the item is opened (showSpotlightOriginal); audio gets
+	// its cover (or icon) with a player along the bottom.
 	const playable = isVideoMeme(meme) || isMP3Meme(meme);
 	let media;
 	let player = null;
 	if (isVideoMeme(meme)) {
 		media = document.createElement("video");
 		media.className = "home-spotlight-player-video";
-		media.src = meme.filePath;
-		if (meme.previewPath) media.poster = meme.previewPath;
 		media.playsInline = true;
-		media.preload = "metadata";
+		// Set before the source, whose load reads it.
+		media.preload = lively ? "metadata" : "none";
+		if (meme.previewPath) media.poster = meme.previewPath;
+		media.src = meme.filePath;
 		player = media;
 	} else if (isImageMeme(meme)) {
 		media = document.createElement("img");
-		media.src = meme.filePath || meme.previewPath;
+		media.src = meme.previewPath || meme.filePath;
 		media.alt = meme.originalName || "";
 		media.decoding = "async";
 	} else {
@@ -432,8 +482,8 @@ function renderSpotlight() {
 	if (isMP3Meme(meme)) {
 		player = document.createElement("audio");
 		player.className = "home-spotlight-audio";
+		player.preload = lively ? "metadata" : "none";
 		player.src = meme.filePath;
-		player.preload = "metadata";
 		children.push(player);
 	}
 	if (player) {
@@ -468,13 +518,22 @@ function renderSpotlight() {
 		else media.addEventListener("load", () => setStageRatio(media.naturalWidth, media.naturalHeight), { once: true });
 	} else if (media instanceof HTMLVideoElement) {
 		media.addEventListener("loadedmetadata", () => setStageRatio(media.videoWidth, media.videoHeight), { once: true });
+		// A video that preloads nothing has no metadata until it plays, so take
+		// its shape from the poster meanwhile. The backdrop has already asked
+		// for that picture, so this costs no second download.
+		if (meme.previewPath && !knownRatio) {
+			const poster = new Image();
+			poster.addEventListener("load", () => setStageRatio(poster.naturalWidth, poster.naturalHeight), { once: true });
+			poster.src = meme.previewPath;
+		}
 	}
 	homeSpotlightStage.dataset.kind = spotlightKindLabel(meme).toLowerCase();
 
-	// With Autoplay on, a new item starts by itself, with sound when the
-	// browser allows it. On page load, or when one item hands over to the next
-	// without a click, the browser may only allow it muted, so fall back to that.
-	if (player && spotlightAutoplayOn() && document.body.classList.contains("home-mode")) {
+	// With Autoplay on, a new item starts by itself once the visitor has used
+	// the spotlight, with sound when the browser allows it. When one item
+	// hands over to the next without a click, the browser may only allow it
+	// muted, so fall back to that.
+	if (player && lively && spotlightAutoplayOn()) {
 		player.play().catch(() => {
 			if (!player.isConnected) return;
 			player.dataset.autoMuted = "true";
@@ -536,6 +595,7 @@ function renderSpotlightQueue() {
 			button.textContent = pickIcon(queued.contentType);
 		}
 		button.addEventListener("click", () => {
+			noteSpotlightInteraction();
 			if (!advanceSpotlight(index + 1)) return;
 			renderSpotlight();
 			topUpSpotlightQueue();
@@ -565,7 +625,17 @@ function openSpotlightMeme() {
 	const meme = currentSpotlightMeme();
 	if (!meme) return;
 	pauseSpotlightMedia();
+	showSpotlightOriginal(meme);
 	openModal(meme.id);
+}
+
+// Swaps a spotlight image's thumbnail for the original once the visitor opens
+// the item. The modal fetches the same file, so this costs no extra download,
+// and the thumbnail stays on screen until the original has arrived.
+function showSpotlightOriginal(meme) {
+	if (!isImageMeme(meme) || !meme.filePath) return;
+	const image = homeSpotlightStage?.firstElementChild;
+	if (image instanceof HTMLImageElement && image.getAttribute("src") !== meme.filePath) image.src = meme.filePath;
 }
 
 let homeDashboardRefreshInFlight = false;
@@ -727,3 +797,4 @@ async function refreshDashboardRandomItems() {
 function checkHomeDashboardForNewMemes() {
   refreshHomeDashboardForNewMemes().catch((error) => console.error(error));
 }
+	noteSpotlightInteraction();
