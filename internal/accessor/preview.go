@@ -1,9 +1,11 @@
 package accessor
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"log"
 	"os"
 	"os/exec"
@@ -274,7 +276,7 @@ func ensurePreviewAssetWithResult(uploadDir, previewDir string, meme *Meme) (pre
 	inputPath := filepath.Join(uploadDir, meme.StoredName)
 	outputPath := filepath.Join(previewDir, thumbnailFileName(meme.StoredName))
 	if _, err := os.Stat(outputPath); errors.Is(err, os.ErrNotExist) {
-		if err := generateVideoThumbnail(inputPath, outputPath); err != nil {
+		if err := generateVideoThumbnail(inputPath, outputPath, mediaPriorityNormal); err != nil {
 			meme.PreviewPath = ""
 			return previewAssetUnavailable, err
 		}
@@ -430,8 +432,99 @@ func EnsureImageTagPreview(uploadDir, previewDir, storedName string, width int) 
 	return outputPath, nil
 }
 
-func generateVideoThumbnail(inputPath, outputPath string) error {
-	return generateVideoFrameAtOffset(inputPath, outputPath, "00:00:01", 640)
+// Video posters fill grid cards a few hundred CSS pixels wide, so 480 pixels
+// covers most 2x displays, and the height cap stops a portrait clip at 9:16 of
+// that. ffmpeg's JPEG quality runs from 2 (best) to 31. Left to itself it
+// picked about 7.4 for the old 640px posters (around 40 KB each); a fixed 8
+// keeps that look and makes a 480px 9:16 poster about 25 KB. Measured on real
+// clips, 5 would only get to about 34 KB, and 10 to about 22 KB with a little
+// more ringing around text.
+const (
+	videoPosterMaxWidth  = 480
+	videoPosterMaxHeight = 854
+	videoPosterQuality   = "8"
+)
+
+// videoPosterOffsets are where a poster frame is looked for: one second in,
+// past a fade from black, then the very start, for a clip shorter than a
+// second, where seeking to 1s finds no frame at all.
+var videoPosterOffsets = []string{"00:00:01", "0"}
+
+// generateVideoThumbnail writes a video's grid poster to outputPath through a
+// temporary file, so it never replaces an existing poster with a broken one.
+func generateVideoThumbnail(inputPath, outputPath string, priority mediaPriority) error {
+	tempPath, err := reserveThumbnailTemp(filepath.Dir(outputPath))
+	if err != nil {
+		return err
+	}
+	if err := renderVideoPoster(inputPath, tempPath, priority); err != nil {
+		_ = os.Remove(tempPath)
+		if errors.Is(err, exec.ErrNotFound) {
+			ffmpegWarningOnce.Do(func() {
+				log.Printf("video thumbnail generation is unavailable until ffmpeg is installed: %v", err)
+			})
+		} else {
+			log.Printf("video poster for %s failed: %v", filepath.Base(inputPath), err)
+		}
+		return err
+	}
+	return installThumbnail(tempPath, outputPath)
+}
+
+// renderVideoPoster tries each of videoPosterOffsets until ffmpeg writes a
+// frame to outputPath.
+func renderVideoPoster(inputPath, outputPath string, priority mediaPriority) error {
+	var err error
+	for _, offset := range videoPosterOffsets {
+		if err = renderVideoPosterAt(inputPath, outputPath, offset, priority); err == nil || errors.Is(err, exec.ErrNotFound) {
+			return err
+		}
+	}
+	return err
+}
+
+func renderVideoPosterAt(inputPath, outputPath, offset string, priority mediaPriority) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	output, err := runThumbnailFFmpeg(ctx, priority, videoPosterArgs(inputPath, outputPath, offset)...)
+	if err == nil {
+		err = requireRenderedFrame(outputPath)
+	}
+	if err != nil {
+		return ffmpegFailure(err, output)
+	}
+	return nil
+}
+
+// videoPosterArgs renders the frame at offset to outputPath, fitted within the
+// poster bounds.
+func videoPosterArgs(inputPath, outputPath, offset string) []string {
+	return []string{
+		"-y",
+		"-ss", offset,
+		"-i", inputPath,
+		"-frames:v", "1",
+		"-vf", fitWithinFilter(videoPosterMaxWidth, videoPosterMaxHeight),
+		"-q:v", videoPosterQuality,
+		outputPath,
+	}
+}
+
+// posterNeedsRerender reports whether the poster at path should be rendered
+// again: it is larger than the poster bounds (made before they shrank) or is
+// not a readable JPEG at all. Only the JPEG headers up to the frame size are
+// read, not the image.
+func posterNeedsRerender(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = file.Close() }()
+	config, err := jpeg.DecodeConfig(bufio.NewReader(file))
+	if err != nil {
+		return true
+	}
+	return config.Width > videoPosterMaxWidth || config.Height > videoPosterMaxHeight
 }
 
 func generateVideoFrameAtOffset(inputPath, outputPath string, offset string, width int) error {
