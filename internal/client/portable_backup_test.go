@@ -546,3 +546,43 @@ func TestSplitArchivePartsExtractAsOneArchive(t *testing.T) {
 		}
 	}
 }
+
+// The thumbnail backfill renames re-rendered files over old ones and removes
+// temp files while an export may be walking the same directory. A file gone
+// by the time it is opened is left out, and one that is there is archived
+// with the size of the bytes actually read, so neither fails the export.
+func TestAddFileToTarSkipsVanishedFilesAndSizesFromTheOpenFile(t *testing.T) {
+	dir := t.TempDir()
+	present := filepath.Join(dir, "poster.jpg")
+	if err := os.WriteFile(present, []byte("new poster bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	if err := addFileToTar(tw, filepath.Join(dir, ".thumb-gone.jpg"), "thumbnails/.thumb-gone.jpg"); err != nil {
+		t.Fatalf("vanished file: %v", err)
+	}
+	if err := addFileToTar(tw, present, "thumbnails/poster.jpg"); err != nil {
+		t.Fatalf("present file: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := tar.NewReader(&archive)
+	header, err := tr.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header.Name != "thumbnails/poster.jpg" || header.Size != int64(len("new poster bytes")) {
+		t.Fatalf("entry = %q (%d bytes), want thumbnails/poster.jpg (%d bytes)", header.Name, header.Size, len("new poster bytes"))
+	}
+	body, err := io.ReadAll(tr)
+	if err != nil || string(body) != "new poster bytes" {
+		t.Fatalf("entry body = %q, %v", body, err)
+	}
+	if _, err := tr.Next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("want exactly one entry, next = %v", err)
+	}
+}
