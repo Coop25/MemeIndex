@@ -41,6 +41,33 @@ func runMediaCommand(cmd *exec.Cmd) ([]byte, error) {
 	return output.data, err
 }
 
+// mediaPriority is how urgently an ffmpeg run is wanted. A thumbnail for an
+// upload has someone waiting on it. The startup backfill can take its time,
+// and with thousands of files to work through it must not compete with
+// serving requests.
+type mediaPriority int
+
+const (
+	mediaPriorityNormal mediaPriority = iota
+	mediaPriorityBackground
+)
+
+// runMediaCommandAt is runMediaCommand with the child's CPU priority lowered
+// for background work (on Linux; elsewhere it runs as it is).
+func runMediaCommandAt(cmd *exec.Cmd, priority mediaPriority) ([]byte, error) {
+	if priority != mediaPriorityBackground {
+		return runMediaCommand(cmd)
+	}
+	var output boundedMediaOutput
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		return output.data, err
+	}
+	lowerProcessPriority(cmd.Process.Pid)
+	err := cmd.Wait()
+	return output.data, err
+}
+
 type previewAssetResult string
 
 const (
