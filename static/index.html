@@ -791,6 +791,11 @@
             <div class="modal-busy-card">
               <div class="modal-busy-throbber"></div>
               <p id="upload-busy-message" class="modal-busy-message">Uploading...</p>
+              <div class="upload-progress">
+                <div id="upload-progress-track" class="upload-progress-track" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="upload-progress-bar"></span></div>
+                <div class="upload-progress-meta"><span id="upload-progress-percent">0%</span><span id="upload-progress-bytes"></span></div>
+                <p id="upload-progress-file" class="upload-progress-file"></p>
+              </div>
             </div>
           </div>
           <div class="upload-modal-header">

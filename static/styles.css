@@ -1594,6 +1594,13 @@ body.admin-mode .admin-health-list strong { min-width: 0; overflow-wrap: anywher
   box-shadow: var(--shadow);
 }
 
+/* Meme upload progress, shown in the busy card while files upload. */
+.upload-progress { display: grid; gap: 6px; width: min(300px, 70vw); margin-top: 14px; text-align: left; }
+.upload-progress-track { height: 8px; overflow: hidden; border-radius: 999px; background: var(--panel-3); }
+.upload-progress-track span { display: block; width: 0; height: 100%; background: linear-gradient(135deg, var(--green-bright), var(--green)); transition: width .2s ease; }
+.upload-progress-meta { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.upload-progress-file { margin: 0; color: var(--muted); font-size: 12px; white-space: pre-line; overflow-wrap: anywhere; }
+
 @media (max-width: 760px) {
   .choice-modal-card {
     width: calc(100% - 24px);
