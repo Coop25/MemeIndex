@@ -308,3 +308,117 @@ test("the reel opening over Home releases the spotlight too", () => {
   assert.equal(stageMedia(context).src, "/uploads/a.mp4");
   assert.equal(stageMedia(context).playCalls, 0);
 });
+
+// ---- Home rows --------------------------------------------------------------
+
+const rowSource = extractAll(source, [
+  "PREVIEW_RATIO_MIN", "PREVIEW_RATIO_MAX", "DASHBOARD_RECENT_MOBILE_COUNT", "dashboardRecentLayoutFrame",
+  "pickJustifiedRow", "dashboardRowCandidateCount", "loadDashboardPreviews", "layoutDashboardRow",
+  "renderDashboardMemeCollection",
+]);
+
+// A deterministic stream of numbers in [0, 1).
+function random(seed) {
+  let value = seed;
+  return () => {
+    value = (value * 1103515245 + 12345) % 2147483648;
+    return value / 2147483648;
+  };
+}
+
+class FakeRow extends FakeNode {
+  constructor(width) {
+    super("div");
+    this.clientWidth = width;
+  }
+  querySelectorAll(selector) {
+    return selector === ".meme-card" ? this.children : super.querySelectorAll(selector);
+  }
+}
+
+function rowCard(ratio) {
+  const card = new FakeNode("article");
+  const preview = new FakeImage();
+  preview.loading = "lazy";
+  card._previewFrame = { firstElementChild: preview };
+  card._previewRatio = ratio;
+  return card;
+}
+
+function rowContext({ phone = false, innerWidth = 1800 } = {}) {
+  const context = vm.createContext({
+    ...domGlobals(),
+    window: { innerWidth, matchMedia: () => ({ matches: phone }) },
+    getComputedStyle: (element) => (element instanceof FakeRow
+      ? { columnGap: "14px" }
+      : { borderLeftWidth: "1px", borderRightWidth: "1px" }),
+    dashboardFavorites: null,
+    dashboardRows: [],
+    requestAnimationFrame: () => 1,
+  });
+  vm.runInContext(rowSource, context);
+  return context;
+}
+
+test("a row's layout never looks past its candidate count, whatever the later shapes", () => {
+  const context = rowContext();
+  const next = random(7);
+  for (let round = 0; round < 400; round += 1) {
+    const width = 300 + next() * 3500;
+    const gap = 4 + next() * 20;
+    const target = 150 + next() * 150;
+    const ratios = Array.from({ length: 24 }, () => 0.5 + next() * 1.7);
+    const count = context.dashboardRowCandidateCount(width, gap, target);
+    const expected = context.pickJustifiedRow(ratios, width, gap, target, target * 1.5);
+    assert.ok(expected.count <= count, `shows ${expected.count} of ${count} candidates`);
+    for (const later of [0.5, 2.2]) {
+      const changed = ratios.map((ratio, index) => (index < count ? ratio : later));
+      assert.deepEqual({ ...context.pickJustifiedRow(changed, width, gap, target, target * 1.5) }, { ...expected });
+    }
+  }
+});
+
+test("desktop rows load only the previews the layout can use; the rest stay lazy and hidden", () => {
+  const context = rowContext();
+  const row = new FakeRow(1500);
+  const next = random(3);
+  row.replaceChildren(...Array.from({ length: 24 }, () => rowCard(0.5625 + next())));
+  context.layoutDashboardRow(row);
+
+  const cards = row.children;
+  const eager = cards.filter((card) => card._previewFrame.firstElementChild.loading === "eager").length;
+  assert.ok(eager > 0 && eager < 16, `${eager} of 24 previews load`);
+  cards.forEach((card, index) => {
+    const loading = card._previewFrame.firstElementChild.loading;
+    assert.equal(loading, index < eager ? "eager" : "lazy", `card ${index}`);
+    if (!card.hidden) assert.equal(loading, "eager", `shown card ${index} loads`);
+  });
+  assert.ok(cards.slice(eager).every((card) => card.hidden), "unloaded cards are hidden");
+});
+
+test("phone rows load only the six cards they show", () => {
+  const context = rowContext({ phone: true });
+  const row = new FakeRow(390);
+  row.replaceChildren(...Array.from({ length: 24 }, () => rowCard(1)));
+  context.layoutDashboardRow(row);
+  row.children.forEach((card, index) => {
+    assert.equal(card.hidden, index >= 6, `card ${index} hidden`);
+    assert.equal(card._previewFrame.firstElementChild.loading, index < 6 ? "eager" : "lazy", `card ${index}`);
+  });
+});
+
+test("rendering a Home row hides and loads its cards at once, before any frame", () => {
+  const context = rowContext();
+  const row = new FakeRow(1500);
+  context.dashboardRows.push(row);
+  const next = random(11);
+  vm.runInContext(`
+    function upsertMemeInState() {}
+    function layoutCardTags() {}
+  `, context);
+  context.buildMemeCardElement = () => rowCard(0.5625 + next());
+  context.renderDashboardMemeCollection(row, Array.from({ length: 24 }, (_, index) => ({ id: `m${index}`, originalName: "" })), "");
+  const loaded = row.children.filter((card) => card._previewFrame.firstElementChild.loading === "eager").length;
+  assert.ok(loaded > 0 && loaded < 16, `${loaded} of 24 previews load`);
+  assert.ok(row.children.some((card) => card.hidden), "the cards past the row are hidden already");
+});
