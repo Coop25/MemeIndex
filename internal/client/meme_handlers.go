@@ -782,6 +782,8 @@ func (s *Server) handleRandomMeme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// session_id is a reel token bound to this user.
+	markSecretBearingResponse(w)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"session_id":       s.reelToken(r, result.SessionID),
 		"session_replaced": result.SessionReplaced || !validSession,

@@ -615,7 +615,7 @@ func (s *Server) handleAdminMigrationToken(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		log.Printf("migration token generated; valid until %s", status.ExpiresAt.Format(time.RFC3339))
-		w.Header().Set("Cache-Control", "no-store")
+		markSecretBearingResponse(w)
 		writeJSON(w, http.StatusOK, map[string]any{"token": token, "status": status})
 	case http.MethodDelete:
 		s.migrationTokens.revoke()

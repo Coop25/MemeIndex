@@ -82,6 +82,7 @@ func (s *Server) createMemeShare(w http.ResponseWriter, r *http.Request, memeID 
 	// separate keys remain for clients written against the older response.
 	link := s.memeShareURL(r, share, meme)
 	s.warmShareLink(link, meme)
+	markSecretBearingResponse(w)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"url":        link,
 		"page_url":   link,
@@ -218,6 +219,8 @@ const shareSlugLength = 36
 const shareLinkEdgeCacheTTL = 24 * time.Hour
 
 func (s *Server) handleAdminShares(w http.ResponseWriter, r *http.Request) {
+	// The list carries every live share URL.
+	markSecretBearingResponse(w)
 	if r.URL.Path == "/api/admin/shares" {
 		if r.Method == http.MethodDelete {
 			revoked, err := s.managers.RevokeAllMemeShares(r.Context(), time.Now().UTC())
