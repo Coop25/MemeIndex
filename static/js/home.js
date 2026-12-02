@@ -665,19 +665,17 @@ function renderDashboardMemeCollection(container, items, emptyMessage) {
 		// Dashboard items share the library state and card component so favorites,
 		// permissions, and the editor modal behave identically everywhere.
 		upsertMemeInState(meme);
+		// Previews start lazy: layoutDashboardRow loads only the cards the row
+		// can use, and the cards it hides never load.
 		const card = buildMemeCardElement(meme);
 		card.classList.add("dashboard-meme-card");
 		card.title = `Open ${meme.originalName || "meme"} in the editor`;
-		if (dashboardRows.includes(container)) {
-			// Only a row's worth of these is shown, but which ones depends on
-			// every card's shape, so load them all up front.
-			const media = card._previewFrame?.firstElementChild;
-			if (media instanceof HTMLImageElement) media.loading = "eager";
-		}
 		container.appendChild(card);
 		layoutCardTags(card._tagList, card._tags, 1);
 	});
-	if (dashboardRows.includes(container)) scheduleDashboardRecentLayout();
+	// Laid out straight away rather than on the next frame, so the cards past
+	// the row are hidden before the browser can start their lazy previews.
+	if (dashboardRows.includes(container)) layoutDashboardRow(container);
 }
 
 // Preview shapes already measured, keyed by source, so a re-render lays cards
@@ -741,6 +739,27 @@ function pickJustifiedRow(ratios, width, gap, targetHeight, maxHeight) {
 	return { count: ratios.length, height: Math.min(maxHeight, heightFor(ratios.length, ratioSum)) };
 }
 
+// How many of a row's leading items pickJustifiedRow can look at. Every
+// preview ratio is at least PREVIEW_RATIO_MIN, so the row is full, with its
+// height down to `targetHeight`, by this many items at the latest, and the
+// walk stops there whatever shapes the later items have. Loading these
+// previews is enough to lay the row out exactly as if every one had loaded.
+// (The +1 instead of rounding up covers an exact fit lost to rounding.)
+function dashboardRowCandidateCount(width, gap, targetHeight) {
+	if (!(width > 0) || !(targetHeight > 0)) return 0;
+	return Math.floor((width + gap) / (PREVIEW_RATIO_MIN * targetHeight + gap)) + 1;
+}
+
+// Starts loading the previews of a row's first `count` cards, hidden or not:
+// the layout needs their shapes, and the rest stay lazy and unloaded while
+// they are hidden.
+function loadDashboardPreviews(cards, count) {
+	cards.slice(0, count).forEach((card) => {
+		const media = card._previewFrame?.firstElementChild;
+		if (media instanceof HTMLImageElement && media.loading !== "eager") media.loading = "eager";
+	});
+}
+
 const DASHBOARD_RECENT_MOBILE_COUNT = 6;
 let dashboardRecentLayoutFrame = 0;
 
@@ -762,6 +781,7 @@ function layoutDashboardRow(rowElement) {
 	if (window.matchMedia("(max-width: 760px)").matches) {
 		// Phones keep a short sideways-scrolling row at the stylesheet's height.
 		cards.forEach((card, index) => { card.hidden = index >= DASHBOARD_RECENT_MOBILE_COUNT; });
+		loadDashboardPreviews(cards, DASHBOARD_RECENT_MOBILE_COUNT);
 		rowElement.style.removeProperty("--recent-row-height");
 		return;
 	}
@@ -775,12 +795,14 @@ function layoutDashboardRow(rowElement) {
 	const chrome = (parseFloat(cardStyle.borderLeftWidth) || 0) + (parseFloat(cardStyle.borderRightWidth) || 0);
 	const row = pickJustifiedRow(cards.map((card) => card._previewRatio || 1), width - chrome, gap + chrome, targetHeight, targetHeight * 1.5);
 	cards.forEach((card, index) => { card.hidden = index >= row.count; });
+	loadDashboardPreviews(cards, dashboardRowCandidateCount(width - chrome, gap + chrome, targetHeight));
 	// Shave a hair off so sub-pixel rounding can never push the last card out.
 	rowElement.style.setProperty("--recent-row-height", `${Math.max(1, row.height - 0.25).toFixed(2)}px`);
 }
 
 async function refreshDashboardRandomItems() {
 	if (!dashboardRandomRefresh || !homeSpotlight) return;
+	noteSpotlightInteraction();
 	dashboardRandomRefresh.disabled = true;
 	dashboardRandomRefresh.classList.add("is-loading");
 	try {
@@ -797,4 +819,3 @@ async function refreshDashboardRandomItems() {
 function checkHomeDashboardForNewMemes() {
   refreshHomeDashboardForNewMemes().catch((error) => console.error(error));
 }
-	noteSpotlightInteraction();
