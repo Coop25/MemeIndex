@@ -462,3 +462,78 @@ test("a grid card builds its preview once", () => {
   assert.equal(parts[".preview-frame"].children.length, 1);
   assert.equal(parts[".preview-frame"].firstElementChild.dataset.previewSrc, "/thumbnails/a.jpg");
 });
+
+// ---- Meme modal -------------------------------------------------------------
+
+function modalContext() {
+  const context = vm.createContext({
+    ...domGlobals(),
+    modalPreview: new FakeNode("div"),
+    memeModal: { open: true, classList: new FakeClassList(), close() { this.open = false; } },
+    overlayClose: { classList: new FakeClassList() },
+    modalPanelToggle: null,
+  });
+  vm.runInContext(`
+    var activeMemeId = "a";
+    var modalSnapshot = null;
+    var adminTagReviewSessionActive = false;
+    function applyDefaultMediaVolume() {}
+    function syncStoredMediaVolumeFromElement() {}
+    function clearMemeModalUIHideTimer() {}
+    function hasUnsavedModalChanges() { return false; }
+    function setModalAuditVisibility() {}
+    function resumeAudiobookAfterMemeModal() {}
+    function clearMemeDeepLinkURL() {}
+    function unwindModalHistoryState() {}
+  `, context);
+  vm.runInContext(extractAll(source, ["escapeHTML", "pickIcon", "buildModalPreview", "releaseModalPreview", "closeModal"]), context);
+  return context;
+}
+
+test("the modal shows an image's thumbnail first and swaps in the original once it is up", () => {
+  const context = modalContext();
+  const picture = context.buildModalPreview(image("a"));
+  assert.equal(picture.src, "/thumbnails/a.jpg");
+  assert.equal(picture.style.width, "100%", "the thumbnail fills the frame as the original will");
+
+  picture.dispatch("load");
+  assert.equal(picture.src, "/uploads/a.png");
+  assert.equal(picture.style.width, "100%", "kept until the original has loaded");
+  picture.dispatch("load");
+  assert.equal(picture.src, "/uploads/a.png");
+  assert.equal(picture.style.width, "", "the original keeps its own size rules");
+});
+
+test("an image that is its own preview loads once", () => {
+  const context = modalContext();
+  const picture = context.buildModalPreview({ ...image("a"), previewPath: "/uploads/a.png" });
+  picture.dispatch("load");
+  assert.deepEqual(picture.srcLog.map((entry) => entry.src), ["/uploads/a.png"]);
+});
+
+test("a modal video shows the thumbnail as its poster", () => {
+  const context = modalContext();
+  const player = context.buildModalPreview(video("a"));
+  assert.equal(player.srcLog[0].poster, "/thumbnails/a.jpg");
+});
+
+test("closing the modal releases its media instead of only pausing it", () => {
+  const context = modalContext();
+  const player = context.buildModalPreview(video("a"));
+  context.modalPreview.appendChild(player);
+  player.play();
+  assert.equal(context.closeModal(), true);
+  assert.equal(player.paused, true);
+  assert.equal(player.getAttribute("src"), null, "the source is dropped so the download stops");
+  assert.equal(player.loadCalls, 1);
+  assert.equal(context.memeModal.open, false);
+});
+
+test("closing the modal cancels an image original still on its way", () => {
+  const context = modalContext();
+  const picture = context.buildModalPreview(image("a"));
+  context.modalPreview.appendChild(picture);
+  picture.dispatch("load");
+  context.closeModal();
+  assert.equal(picture.getAttribute("src"), null);
+});
