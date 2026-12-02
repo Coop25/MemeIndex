@@ -928,12 +928,9 @@ document.addEventListener("play", (event) => {
 		pauseSpotlightMedia();
 	}
 }, true);
-// Leaving the home view, or opening the reel over it, stops a playing
-// spotlight item.
-new MutationObserver(() => {
-	const classes = document.body.classList;
-	if (!classes.contains("home-mode") || classes.contains("random-reel-open")) pauseSpotlightMedia();
-}).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+// Leaving the home view, or opening the reel over it, stops the spotlight item
+// and drops its download; coming back puts it back, paused.
+new MutationObserver(syncSpotlightWithPage).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
 if (dashboardRows.length && typeof ResizeObserver === "function") {
 	const dashboardRowObserver = new ResizeObserver(() => scheduleDashboardRecentLayout());
