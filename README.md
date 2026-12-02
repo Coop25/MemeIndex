@@ -27,7 +27,7 @@ Files that begin with `// @ts-check` are type-checked by TypeScript in CI, with 
 - Download supported YouTube, Facebook, Reddit, Instagram, TikTok, and Twitter/X links, plus direct image and video URLs, from the Import Media Link modal
 - Store metadata in Postgres (required) with a dedicated tags table for suggestions
 - Compute content hashes on upload so duplicate files can be skipped
-- Generate video thumbnails for lighter grid previews when `ffmpeg` is installed, and downscaled thumbnails for large JPEG and PNG images (no `ffmpeg` needed)
+- Generate lighter grid previews: a poster frame for each video and a still of each animated GIF's first frame (the viewer still plays the original), and downscaled, upright thumbnails for large or EXIF-rotated photos. JPEG, PNG and GIF need nothing extra; videos, WebP and images over 16 megapixels need `ffmpeg`
 - Upload, organize into series, and listen to audiobooks with synced progress, bookmarks, a sleep timer, and listening stats
 - Suggest reviewable tags for images and videos through an optional local Ollama model, and index the text the model reads off the image (plus any video transcript) so memes are searchable by their on-image caption
 - Keep the original source link attached to imported link-based memes
@@ -359,7 +359,7 @@ Notes:
 - to stop the local dev stack, run `task docker-dev-down`
 - the app env vars are declared directly in `docker-compose.yml`, and Docker Compose fills them from your shell or local `.env`
 - `MEMEINDEX_IMAGE` controls which published app image Compose pulls, and defaults to `ghcr.io/your-github-user-or-org/memeindex:latest`
-- if `ffmpeg` is available in the container or host environment, MemeIndex generates JPEG thumbnails for videos and backfills thumbnails for older imported videos in the background on startup
+- if `ffmpeg` is available in the container or host environment, MemeIndex generates JPEG thumbnails for videos. On startup it backfills, in the background and one at a time at low CPU priority, thumbnails that older memes lack and video posters rendered larger than the current 480x854 bounds. A file it cannot make a thumbnail of is remembered in `data/thumbnails/preview-failures` and retried after 30 days rather than at every start
 - the app container now includes `ffmpeg` plus a `yt-dlp` Linux binary (per build arch), which the upload modal uses for supported link downloads. The binary is verified against the release `SHA2-256SUMS` at build time; pass `--build-arg YTDLP_VERSION=2025.08.22` (any dated release) to pin it for a reproducible image
 
 To verify the downloader inside the local app image:

@@ -140,12 +140,20 @@ const (
 	previewAssetAlreadyExists previewAssetResult = "already_exists"
 	previewAssetGenerated     previewAssetResult = "generated"
 	previewAssetUnavailable   previewAssetResult = "unavailable"
+	// The backfill re-rendered a video poster made before posters shrank.
+	previewAssetResized previewAssetResult = "resized"
+	// The backfill deleted an image thumbnail no smaller than its original.
+	previewAssetDropped previewAssetResult = "dropped"
+	// The backfill left alone a meme whose preview failed recently.
+	previewAssetKnownFailure previewAssetResult = "known_failure"
 )
 
 // thumbnailPresenceCache remembers stored-names (videos and images) whose thumbnail file has
 // been seen on disk. A generated thumbnail is permanent for the life of the
 // meme, so a positive result never needs re-checking; only the absence of one
-// is re-stat'd (an upload or the backfill can create it later). The cache is
+// is re-stat'd (an upload or the backfill can create it later). The one
+// exception, an image thumbnail the backfill drops because it is no smaller
+// than its original, is forgotten by forgetThumbnail. The cache is
 // cleared by ResetPreviewPathCache after a portable-backup restore swaps the
 // thumbnails directory. Entries are keyed by previewDir + "\x00" + storedName.
 var thumbnailPresenceCache sync.Map
@@ -207,6 +215,12 @@ func thumbnailOnDisk(previewDir, storedName string) bool {
 	}
 	thumbnailPresenceCache.Store(cacheKey, struct{}{})
 	return true
+}
+
+// forgetThumbnail drops storedName's remembered thumbnail after the file has
+// been deleted, so previews point back at the original.
+func forgetThumbnail(previewDir, storedName string) {
+	thumbnailPresenceCache.Delete(previewDir + "\x00" + storedName)
 }
 
 // ensureImagePreviewAsset gives a large image a downscaled thumbnail so the
