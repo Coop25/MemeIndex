@@ -88,15 +88,33 @@ async function expectAuthorized(response, failureMessage) {
   return true;
 }
 
+// uploadTooLargeMessage explains a 413 from Cloudflare, which refuses any
+// request body over 100 MB (the Free and Pro plan limit) before it reaches the
+// server. Requests on the local network skip Cloudflare, so they can be bigger.
+function uploadTooLargeMessage(subject) {
+  return `${subject} is larger than 100 MB, which is too big to upload over the internet. Upload it from the local network instead, or send a smaller file.`;
+}
+
 async function readAPIErrorMessage(response, fallbackMessage) {
   const contentType = response.headers.get("content-type") || "";
-  const body = (await response.text()).trim();
+  return apiErrorMessageFromBody(response.status, contentType, await response.text(), fallbackMessage);
+}
+
+// apiErrorMessageFromBody picks what to show for a failed API response: the
+// server's own message (plain text, or the "error" of a JSON body), a readable
+// explanation of a Cloudflare error page, or fallbackMessage. Meme uploads go
+// through XMLHttpRequest, which has no Response, so they call it directly.
+function apiErrorMessageFromBody(status, contentType, rawBody, fallbackMessage) {
+  const body = String(rawBody || "").trim();
   if (!body) {
     return fallbackMessage;
   }
 
   const bodyLower = body.toLowerCase();
   if (contentType.includes("text/html") || bodyLower.includes("<html")) {
+    if (status === 413 || (bodyLower.includes("413") && bodyLower.includes("too large"))) {
+      return uploadTooLargeMessage("This file");
+    }
     if (bodyLower.includes("cloudflare") && bodyLower.includes("502")) {
       return "Cloudflare returned a 502 while the link was being processed. The app or tunnel lost the origin request. Check the app and cloudflared logs, then try again.";
     }
@@ -104,6 +122,19 @@ async function readAPIErrorMessage(response, fallbackMessage) {
       return "Cloudflare timed out waiting for the server to finish processing this request. Try a smaller/faster link or run the request through the direct host instead of the tunnel.";
     }
     return fallbackMessage;
+  }
+
+  // The rate limiter and some handlers answer {"error": "..."}; show the
+  // sentence, not the JSON around it.
+  if (contentType.includes("application/json")) {
+    try {
+      const message = JSON.parse(body)?.error;
+      if (typeof message === "string" && message.trim()) {
+        return message.trim();
+      }
+    } catch {
+      // Not JSON after all, so show it as it is.
+    }
   }
 
   return body;
