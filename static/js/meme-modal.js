@@ -14,13 +14,37 @@ let memeModalUITimeout = null;
 function buildModalPreview(meme) {
   if (meme.contentType.startsWith("image/")) {
     const img = document.createElement("img");
-    img.src = meme.filePath;
     img.alt = meme.originalName;
+    img.decoding = "async";
+    const preview = meme.previewPath || meme.filePath;
+    img.src = preview;
+    if (preview !== meme.filePath) {
+      // The grid thumbnail is usually cached already, so it shows at once
+      // instead of an empty frame for the whole download of the original.
+      // It fills the frame as the original will, so the swap does not jump.
+      img.style.width = "100%";
+      img.style.height = "100%";
+      const showOriginal = () => {
+        if (img.getAttribute("src") !== preview) return;
+        // Swapped once the thumbnail is up (or has failed): the browser
+        // keeps showing it until the original has loaded.
+        img.src = meme.filePath;
+        img.addEventListener("load", () => {
+          img.style.removeProperty("width");
+          img.style.removeProperty("height");
+        }, { once: true });
+      };
+      img.addEventListener("load", showOriginal, { once: true });
+      img.addEventListener("error", showOriginal, { once: true });
+    }
     return img;
   }
 
   if (meme.contentType.startsWith("video/")) {
     const video = document.createElement("video");
+    // The poster is the grid thumbnail, so there is a picture straight away
+    // rather than black until the first frame arrives.
+    if (meme.previewPath) video.poster = meme.previewPath;
     video.src = meme.filePath;
     video.autoplay = true;
     video.loop = true;
@@ -58,6 +82,22 @@ function buildModalPreview(meme) {
   icon.className = "file-icon";
   icon.innerHTML = `<strong>${pickIcon(meme.contentType)}</strong><span>${escapeHTML(meme.contentType)}</span><span>Use Share to create a one-year access link.</span>`;
   return icon;
+}
+
+// Stops the modal's media for good rather than only pausing it: a paused video
+// can go on buffering, and an element dropped from the page can go on
+// downloading, so a closed modal would keep pulling the file through the
+// server's uplink. Dropping the source cancels the download; an image's
+// original still on its way is cancelled the same way.
+function releaseModalPreview() {
+  for (const media of modalPreview.querySelectorAll("video, audio")) {
+    media.pause();
+    media.removeAttribute("src");
+    media.load();
+  }
+  for (const image of modalPreview.querySelectorAll("img")) {
+    image.removeAttribute("src");
+  }
 }
 
 function clearMemeModalUIHideTimer() {
@@ -179,6 +219,7 @@ function openModalWithMeme(meme) {
 
   activeMemeId = meme.id;
   setModalAuditVisibility(canManageUsers());
+  releaseModalPreview();
   modalPreview.innerHTML = "";
   const preview = buildModalPreview(meme);
   modalPreview.appendChild(preview);
@@ -279,10 +320,7 @@ function closeModal(options = {}) {
     if (!shouldClose) return false;
   }
 
-  const media = modalPreview.querySelector("video, audio");
-  if (media) {
-    media.pause();
-  }
+  releaseModalPreview();
   if (memeModal.open) {
     memeModal.close();
   }

@@ -376,12 +376,13 @@ func (m *MemeManager) ThumbnailDir() string {
 	return previewStore.ThumbnailDir()
 }
 
-// StartPreviewAssetBackfill generates missing video thumbnails in the
-// background, as worker-tracked work: StopBackgroundWorkers stops it between
-// memes and waits for the one in progress. Each meme is one unit of
-// background work, so a restore waits for the thumbnail being rendered and
-// holds the rest back. If the restore replaced the library in the meantime,
-// the pass starts again against the restored memes.
+// StartPreviewAssetBackfill generates missing thumbnails, and re-renders ones
+// made to older settings, in the background, as worker-tracked work:
+// StopBackgroundWorkers stops it between memes and waits for the one in
+// progress. Each meme is one unit of background work, so a restore waits for
+// the thumbnail being rendered and holds the rest back. If the restore
+// replaced the library in the meantime, the pass starts again against the
+// restored memes.
 func (m *MemeManager) StartPreviewAssetBackfill() {
 	previewStore, ok := m.store.(accessor.PreviewAssetStore)
 	if !ok {

@@ -1567,6 +1567,15 @@ func (s *Server) handleAudiobookMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	// Auth and visibility have passed, so the listener's own browser may keep
+	// what it fetched, as it does for meme media: above all an M4B's index,
+	// several MB at the front of a long book that no-store made it download
+	// again on every open. Every reuse still asks first and re-runs the checks
+	// above, so revoked access stops at once; an unchanged file is answered
+	// with a bodyless 304 (If-Modified-Since), and a cached range is resumed
+	// with If-Range against the same Last-Modified. Shared caches keep the
+	// no-store CDN headers, and the refusals above keep no-store.
+	allowRevalidatedBrowserCache(w)
 	http.ServeContent(w, r, record.Filename, info.ModTime(), file)
 }
 
@@ -1659,6 +1668,7 @@ func audiobookJSON(record audiobooks.Record) map[string]any {
 	if record.CoverPath != "" {
 		payload["cover_url"] = "/audiobook-cover/" + record.ID
 	}
+	payload["chapter_count"] = len(record.Chapters)
 	if len(record.Chapters) > 0 {
 		payload["chapters"] = record.Chapters
 	}
@@ -1672,8 +1682,14 @@ func audiobookJSON(record audiobooks.Record) map[string]any {
 	return payload
 }
 
+// audiobookWithProgressJSON is one /api/audiobooks list entry. It never
+// carries chapters, only chapter_count: they were about 83% of the full
+// list's bytes and only the player uses them, which fetches
+// /api/audiobooks/{id} for them when a book opens.
 func audiobookWithProgressJSON(item audiobooks.WithProgress) map[string]any {
 	payload := audiobookJSON(item.Record)
+	delete(payload, "chapters")
+	payload["chapter_count"] = item.ChapterCount
 	payload["position_seconds"] = item.PositionSeconds
 	payload["is_favorite"] = item.IsFavorite
 	if !item.ProgressAt.IsZero() {

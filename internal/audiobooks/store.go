@@ -148,6 +148,11 @@ type WithProgress struct {
 	PositionSeconds float64
 	ProgressAt      time.Time
 	IsFavorite      bool
+	// ChapterCount is how many chapters the book has. ListAudiobooks fills
+	// it in place of Record.Chapters, which it leaves empty: chapters were
+	// most of every list response's bytes, and only the player needs them,
+	// from GetAudiobook.
+	ChapterCount int
 }
 
 // Bookmark is a user-created marker at a point in an audiobook -
@@ -262,6 +267,8 @@ type Store interface {
 	ListStoragePaths(ctx context.Context) ([]StoragePath, error)
 	ListUploadTempPaths(ctx context.Context) ([]string, error)
 
+	// ListAudiobooks leaves Record.Chapters empty and fills ChapterCount;
+	// GetAudiobook is the one that loads chapters.
 	ListAudiobooks(ctx context.Context, userID string, filter ListFilter) ([]WithProgress, error)
 	GetAudiobook(ctx context.Context, id string) (Record, error)
 	DeleteAudiobook(ctx context.Context, id string) (Record, error)
@@ -839,12 +846,19 @@ func (s *PostgresStore) listUploads(ctx context.Context, label, clause string, a
 // "Play" label on the card.
 const FinishedFraction = 0.99
 
+// ListAudiobooks returns the books matching filter with userID's progress and
+// favorite on each. It does not load chapters: every Record.Chapters is empty
+// and ChapterCount says how many the book has (GetAudiobook loads them).
 func (s *PostgresStore) ListAudiobooks(ctx context.Context, userID string, filter ListFilter) ([]WithProgress, error) {
 	query := strings.Builder{}
+	// The chapter count is read without decoding the JSONB array. A value that
+	// is not an array counts as none, as decoding it as a list would have.
 	query.WriteString(`
 		SELECT
 			a.id, a.title, a.author, a.narrator, a.filename, a.mime_type, a.size_bytes, a.duration_seconds,
-			a.storage_path, a.cover_path, a.chapters, a.uploaded_by_user_id, a.created_at,
+			a.storage_path, a.cover_path,
+			CASE WHEN jsonb_typeof(a.chapters) = 'array' THEN jsonb_array_length(a.chapters) ELSE 0 END,
+			a.uploaded_by_user_id, a.created_at,
 			a.series_id, COALESCE(s.name, ''), a.series_sequence,
 			COALESCE((SELECT array_agg(t.name ORDER BY t.name) FROM audiobook_tags at JOIN tags t ON t.id = at.tag_id WHERE at.audiobook_id = a.id), '{}'),
 			COALESCE(p.position_seconds, 0), p.updated_at,
@@ -911,21 +925,17 @@ func (s *PostgresStore) ListAudiobooks(ctx context.Context, userID string, filte
 	out := []WithProgress{}
 	for rows.Next() {
 		var item WithProgress
-		var chaptersJSON []byte
 		var progressAt *time.Time
 		var seriesID *string
 		if err := rows.Scan(
 			&item.ID, &item.Title, &item.Author, &item.Narrator, &item.Filename, &item.MimeType, &item.SizeBytes, &item.DurationSeconds,
-			&item.StoragePath, &item.CoverPath, &chaptersJSON, &item.UploadedByUserID, &item.CreatedAt,
+			&item.StoragePath, &item.CoverPath, &item.ChapterCount, &item.UploadedByUserID, &item.CreatedAt,
 			&seriesID, &item.SeriesName, &item.SeriesSequence,
 			&item.Tags,
 			&item.PositionSeconds, &progressAt,
 			&item.IsFavorite,
 		); err != nil {
 			return nil, fmt.Errorf("scan audiobook: %w", err)
-		}
-		if err := json.Unmarshal(chaptersJSON, &item.Chapters); err != nil {
-			return nil, fmt.Errorf("decode audiobook chapters: %w", err)
 		}
 		if seriesID != nil {
 			item.SeriesID = *seriesID

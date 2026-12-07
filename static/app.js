@@ -220,6 +220,11 @@ const uploadStatus = document.querySelector("#upload-status");
 const uploadModal = document.querySelector("#upload-modal");
 const uploadBusyOverlay = document.querySelector("#upload-busy-overlay");
 const uploadBusyMessage = document.querySelector("#upload-busy-message");
+const uploadProgressTrack = document.querySelector("#upload-progress-track");
+const uploadProgressBar = document.querySelector("#upload-progress-bar");
+const uploadProgressPercent = document.querySelector("#upload-progress-percent");
+const uploadProgressBytes = document.querySelector("#upload-progress-bytes");
+const uploadProgressFile = document.querySelector("#upload-progress-file");
 const openUploadModalButton = /** @type {HTMLButtonElement} */ (document.querySelector("#open-upload-modal"));
 const addVaultModal = document.querySelector("#add-vault-modal");
 const addVaultClose = document.querySelector("#add-vault-close");
@@ -928,86 +933,16 @@ document.addEventListener("play", (event) => {
 		pauseSpotlightMedia();
 	}
 }, true);
-// Leaving the home view, or opening the reel over it, stops a playing
-// spotlight item.
-new MutationObserver(() => {
-	const classes = document.body.classList;
-	if (!classes.contains("home-mode") || classes.contains("random-reel-open")) pauseSpotlightMedia();
-}).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+// Leaving the home view, or opening the reel over it, stops the spotlight item
+// and drops its download; coming back puts it back, paused.
+new MutationObserver(syncSpotlightWithPage).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
 if (dashboardRows.length && typeof ResizeObserver === "function") {
 	const dashboardRowObserver = new ResizeObserver(() => scheduleDashboardRecentLayout());
 	dashboardRows.forEach((row) => dashboardRowObserver.observe(row));
 }
 
-uploadForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (!canAdd()) {
-    uploadStatus.textContent = "You do not have permission to upload.";
-    return;
-  }
-  const totalFiles = uploadFileInput.files?.length || 0;
-  if (totalFiles === 0) {
-    uploadStatus.textContent = "Choose at least one file first.";
-    return;
-  }
-
-  const progressMessage = totalFiles > 1 ? `Uploading ${totalFiles} files...` : "Uploading...";
-  uploadStatus.textContent = progressMessage;
-  setModalBusyState(uploadModal, uploadBusyOverlay, uploadBusyMessage, true, progressMessage);
-  syncUploadTagsField();
-
-  try {
-    const formData = new FormData(uploadForm);
-    const response = await fetch("/api/memes", {
-      method: "POST",
-      body: formData,
-    });
-
-    if (response.status === 401 || response.status === 403) {
-      if (!(await expectAuthorized(response, "Upload failed."))) {
-        uploadStatus.textContent = "Upload failed.";
-        return;
-      }
-    }
-
-    if (!response.ok) {
-      uploadStatus.textContent = await readAPIErrorMessage(response, "Upload failed.");
-      return;
-    }
-
-    const payload = await response.json();
-    uploadForm.reset();
-    resetUploadTags();
-    clearUploadPreview();
-    const createdCount = Number(payload.created || 0);
-    const skippedCount = Number(payload.skipped || 0);
-    if (createdCount > 0 && skippedCount > 0) {
-      uploadStatus.textContent = `${createdCount} uploaded, ${skippedCount} duplicate${skippedCount === 1 ? "" : "s"} skipped.`;
-    } else if (createdCount > 0) {
-      uploadStatus.textContent = createdCount > 1 ? `${createdCount} files uploaded.` : "Upload complete.";
-    } else if (skippedCount > 0) {
-      uploadStatus.textContent = `${skippedCount} duplicate${skippedCount === 1 ? "" : "s"} skipped.`;
-    } else {
-      uploadStatus.textContent = "Upload complete.";
-    }
-    // The server saves what it can and lists the rest, so name the files that
-    // did not make it instead of reporting the whole batch as a success.
-    const failedNames = (Array.isArray(payload.failed) ? payload.failed : []).map((entry) => entry?.filename).filter(Boolean);
-    if (failedNames.length > 0) {
-      const shown = failedNames.slice(0, 3).join(", ") + (failedNames.length > 3 ? `, and ${failedNames.length - 3} more` : "");
-      uploadStatus.textContent = `${uploadStatus.textContent} ${failedNames.length} could not be saved: ${shown}.`;
-      showToast(uploadStatus.textContent, "error", { title: "Upload", duration: 8000 });
-      await loadInitialMemes();
-      return;
-    }
-    showToast(uploadStatus.textContent || "Upload complete.", "success", { title: "Upload", duration: 3400 });
-    await loadInitialMemes();
-    uploadModal.close();
-  } finally {
-    setModalBusyState(uploadModal, uploadBusyOverlay, uploadBusyMessage, false);
-  }
-});
+uploadForm.addEventListener("submit", submitUploadForm);
 
 linkUploadForm?.addEventListener("submit", async (event) => {
   event.preventDefault();

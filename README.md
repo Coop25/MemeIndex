@@ -27,7 +27,7 @@ Files that begin with `// @ts-check` are type-checked by TypeScript in CI, with 
 - Download supported YouTube, Facebook, Reddit, Instagram, TikTok, and Twitter/X links, plus direct image and video URLs, from the Import Media Link modal
 - Store metadata in Postgres (required) with a dedicated tags table for suggestions
 - Compute content hashes on upload so duplicate files can be skipped
-- Generate video thumbnails for lighter grid previews when `ffmpeg` is installed, and downscaled thumbnails for large JPEG and PNG images (no `ffmpeg` needed)
+- Generate lighter grid previews: a poster frame for each video and a still of each animated GIF's first frame (the viewer still plays the original), and downscaled, upright thumbnails for large or EXIF-rotated photos. JPEG, PNG and GIF need nothing extra; videos, WebP and images over 16 megapixels need `ffmpeg`
 - Upload, organize into series, and listen to audiobooks with synced progress, bookmarks, a sleep timer, and listening stats
 - Suggest reviewable tags for images and videos through an optional local Ollama model, and index the text the model reads off the image (plus any video transcript) so memes are searchable by their on-image caption
 - Keep the original source link attached to imported link-based memes
@@ -143,7 +143,7 @@ Leave out both `-SessionToken` and `-CookieValue` only for a server running with
 - `MEMEINDEX_DISCORD_DYNAMIC_REDIRECT`: when `true`, dev mode builds the callback URL from the current browser host, so `localhost` and your LAN IP can both work
 - `MEMEINDEX_SESSION_SECRET`: random secret of at least 32 characters used to sign auth cookies; example values are rejected
 - `MEMEINDEX_ALLOW_ANONYMOUS`: defaults to `false`; explicitly enable only when anonymous operation is intended. Partially configured Discord authentication is always rejected
-- `MEMEINDEX_MAX_UPLOAD_BYTES`: maximum total multipart request size, default `268435456` (256 MiB), including all selected files and form overhead
+- `MEMEINDEX_MAX_UPLOAD_BYTES`: maximum total multipart request size, default `268435456` (256 MiB), including all files in the request and form overhead. The web upload form sends each file in its own request, so there it caps each file; the share target and `scripts/upload-memes.ps1` send several files per request. Behind Cloudflare, requests over 100 MB never reach the server on the Free and Pro plans
 - `MEMEINDEX_MAX_AUDIOBOOK_BYTES`: maximum size of a single audiobook, default `21474836480` (20 GiB). Audiobooks upload in resumable chunks rather than one multipart request, so this is checked against the declared file size up front instead of against a request body
 - `MEMEINDEX_AUDIOBOOK_UPLOAD_CONCURRENCY`: how many chunk-upload streams the browser runs in parallel for a single audiobook upload, default `4`, clamped to `1`-`16`. Raising it can speed up large uploads over a higher-latency connection; it has little effect on a local network, where one stream is usually already saturating the link
 - `MEMEINDEX_AUDIOBOOK_BOOKMARK_EXPIRY_DAYS`: how many days an audiobook bookmark can go unused before it is deleted, default `182` (about six months). Creating a bookmark or jumping to it restarts its clock, and the player warns on a bookmark in its last two weeks. Set to `0` to keep bookmarks forever; values above `36500` (100 years) are capped there. Bookmarks that existed before this setting was added start their clock on the first startup of the new version
@@ -359,7 +359,7 @@ Notes:
 - to stop the local dev stack, run `task docker-dev-down`
 - the app env vars are declared directly in `docker-compose.yml`, and Docker Compose fills them from your shell or local `.env`
 - `MEMEINDEX_IMAGE` controls which published app image Compose pulls, and defaults to `ghcr.io/your-github-user-or-org/memeindex:latest`
-- if `ffmpeg` is available in the container or host environment, MemeIndex generates JPEG thumbnails for videos and backfills thumbnails for older imported videos in the background on startup
+- if `ffmpeg` is available in the container or host environment, MemeIndex generates JPEG thumbnails for videos. On startup it backfills, in the background and one at a time at low CPU priority, thumbnails that older memes lack and video posters rendered larger than the current 480x854 bounds. A file it cannot make a thumbnail of is remembered in `data/thumbnails/preview-failures` and retried after 30 days rather than at every start
 - the app container now includes `ffmpeg` plus a `yt-dlp` Linux binary (per build arch), which the upload modal uses for supported link downloads. The binary is verified against the release `SHA2-256SUMS` at build time; pass `--build-arg YTDLP_VERSION=2025.08.22` (any dated release) to pin it for a reproducible image
 
 To verify the downloader inside the local app image:

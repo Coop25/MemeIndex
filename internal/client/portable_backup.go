@@ -1066,6 +1066,13 @@ func addDirectoryToTar(tw *tar.Writer, root, archiveRoot string, exclude ...stri
 	}
 	return filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
+			// Background work keeps running during an export: the thumbnail
+			// backfill renders into a temp file and renames it over the old
+			// one. A file listed a moment ago and gone now is simply no
+			// longer part of the data.
+			if path != root && errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
 			return walkErr
 		}
 		if path == root {
@@ -1088,31 +1095,50 @@ func addDirectoryToTar(tw *tar.Writer, root, archiveRoot string, exclude ...stri
 			return fmt.Errorf("cannot back up non-regular file %s", path)
 		}
 		name := archiveRoot + "/" + relSlash
+		if !info.IsDir() {
+			return addFileToTar(tw, path, name)
+		}
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
 		}
-		header.Name = name
-		if info.IsDir() {
-			header.Name += "/"
-		}
-		if err := tw.WriteHeader(header); err != nil {
-			return err
-		}
-		if info.IsDir() {
-			return nil
-		}
-		file, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(tw, file)
-		closeErr := file.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeErr
+		header.Name = name + "/"
+		return tw.WriteHeader(header)
 	})
+}
+
+// addFileToTar writes the regular file at path into the archive as name. It
+// takes the size from the file it opened rather than from the directory
+// listing: a file renamed over in between (a re-rendered thumbnail) would
+// otherwise have one size in its tar header and another in its bytes, which
+// fails the whole export. A file that has vanished since the listing is
+// skipped.
+func addFileToTar(tw *tar.Writer, path, name string) error {
+	file, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot back up non-regular file %s", path)
+	}
+	header, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	header.Name = name
+	if err := tw.WriteHeader(header); err != nil {
+		return err
+	}
+	_, err = io.CopyN(tw, file, info.Size())
+	return err
 }
 
 const (

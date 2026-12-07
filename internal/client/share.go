@@ -82,6 +82,7 @@ func (s *Server) createMemeShare(w http.ResponseWriter, r *http.Request, memeID 
 	// separate keys remain for clients written against the older response.
 	link := s.memeShareURL(r, share, meme)
 	s.warmShareLink(link, meme)
+	markSecretBearingResponse(w)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"url":        link,
 		"page_url":   link,
@@ -120,7 +121,7 @@ func (s *Server) handleMemeLink(w http.ResponseWriter, r *http.Request) {
 	if token != "" {
 		share, meme, err := s.managers.GetMemeShare(r.Context(), memeID)
 		if err == nil && s.validMemeShareToken(token, share, time.Now().UTC()) {
-			if len(parts) == 3 && parts[2] != sharedAssetFileName(meme, assetKind == "preview") {
+			if len(parts) == 3 && !sharedAssetFileNameMatches(meme, assetKind == "preview", parts[2]) {
 				http.NotFound(w, r)
 				return
 			}
@@ -218,6 +219,8 @@ const shareSlugLength = 36
 const shareLinkEdgeCacheTTL = 24 * time.Hour
 
 func (s *Server) handleAdminShares(w http.ResponseWriter, r *http.Request) {
+	// The list carries every live share URL.
+	markSecretBearingResponse(w)
 	if r.URL.Path == "/api/admin/shares" {
 		if r.Method == http.MethodDelete {
 			revoked, err := s.managers.RevokeAllMemeShares(r.Context(), time.Now().UTC())
@@ -500,6 +503,18 @@ func sharedAssetFileName(meme accessor.Meme, preview bool) string {
 		return "preview" + strings.ToLower(extension)
 	}
 	return "shared" + strings.ToLower(extension)
+}
+
+// sharedAssetFileNameMatches reports whether name is a file name a legacy
+// /m/<id>/media/<name> or /m/<id>/preview/<name> link for meme can carry. A
+// preview link also keeps working under the original's extension: it was
+// issued that way while the meme had no thumbnail (an animated GIF, a WebP,
+// a sideways photo), and the thumbnail made since then must not break it.
+func sharedAssetFileNameMatches(meme accessor.Meme, preview bool, name string) bool {
+	if name == sharedAssetFileName(meme, preview) {
+		return true
+	}
+	return preview && name == "preview"+strings.ToLower(filepath.Ext(meme.OriginalName))
 }
 
 func requestOrigin(r *http.Request) string {

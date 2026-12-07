@@ -24,8 +24,12 @@ ARG TARGETARCH
 ARG YTDLP_VERSION=latest
 ENV MEMEINDEX_VERSION=${APP_VERSION}
 
+# The upgrade pulls in Debian security fixes for packages already in the base
+# image (PAM, zlib, zstd, ...). The bookworm-slim tag is rebuilt only every few
+# weeks, so without it a fresh build still ships fixed CVEs until it is.
 RUN set -eux; \
   apt-get update; \
+  DEBIAN_FRONTEND=noninteractive apt-get upgrade -y; \
   apt-get install -y --no-install-recommends ca-certificates curl ffmpeg gosu; \
   rm -rf /var/lib/apt/lists/*; \
   case "${TARGETARCH:-amd64}" in \

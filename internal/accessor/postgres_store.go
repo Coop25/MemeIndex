@@ -130,71 +130,48 @@ func (s *PostgresStore) EnsurePreviewAssets(ctx context.Context, step func(work 
 	if err != nil {
 		return fmt.Errorf("preview asset backfill: list videos: %w", err)
 	}
-	totalVideos := len(memes)
-	generated := 0
-	existing := 0
-	failed := 0
-
-	if totalVideos == 0 {
-		log.Printf("preview asset backfill: no video memes found")
+	total := len(memes)
+	if total == 0 {
+		log.Printf("preview asset backfill: no video or image memes found")
+		return nil
+	}
+	if !step(func() {
+		sweepPreviewFailures(s.previewDir)
+		sweepStaleThumbnailTemps(s.previewDir)
+	}) {
+		log.Printf("preview asset backfill: stopped before starting")
 		return nil
 	}
 
-	log.Printf("preview asset backfill: starting postgres video thumbnails for %d video(s)", totalVideos)
-
-	processedVideos := 0
+	// Most passes find every preview in place and run no ffmpeg at all. After
+	// posters shrank, the first pass re-renders thousands, one at a time at
+	// background priority, so it reports progress only every few hundred.
+	log.Printf("preview asset backfill: checking thumbnails for %d video and image meme(s)", total)
+	var counts previewBackfillCounts
+	processed := 0
 	for i := range memes {
 		var (
 			result previewAssetResult
 			err    error
 		)
-		if !step(func() { result, err = ensurePreviewAssetWithResult(s.uploadDir, s.previewDir, &memes[i]) }) {
-			log.Printf(
-				"preview asset backfill: stopped after %d/%d videos (generated=%d existing=%d failed=%d)",
-				processedVideos,
-				totalVideos,
-				generated,
-				existing,
-				failed,
-			)
+		if !step(func() { result, err = backfillPreviewAsset(s.uploadDir, s.previewDir, &memes[i]) }) {
+			log.Printf("preview asset backfill: stopped after %d/%d memes (%s)", processed, total, counts)
 			return nil
 		}
-		processedVideos += 1
-		switch result {
-		case previewAssetGenerated:
-			generated += 1
-		case previewAssetAlreadyExists:
-			existing += 1
-		}
-		if err != nil {
-			failed += 1
-		}
-
-		if processedVideos%25 == 0 || processedVideos == totalVideos {
-			log.Printf(
-				"preview asset backfill: processed %d/%d videos (generated=%d existing=%d failed=%d)",
-				processedVideos,
-				totalVideos,
-				generated,
-				existing,
-				failed,
-			)
-		}
-
-		if err != nil {
-			continue
+		processed++
+		counts.add(result, err)
+		if processed%previewBackfillLogEvery == 0 && processed < total {
+			log.Printf("preview asset backfill: processed %d/%d memes (%s)", processed, total, counts)
 		}
 	}
 
-	log.Printf(
-		"preview asset backfill: finished postgres video thumbnails (total=%d generated=%d existing=%d failed=%d)",
-		totalVideos,
-		generated,
-		existing,
-		failed,
-	)
+	log.Printf("preview asset backfill: finished thumbnails (total=%d %s)", total, counts)
 	return nil
 }
+
+// previewBackfillLogEvery is how many memes the backfill works through
+// between progress lines.
+const previewBackfillLogEvery = 500
 
 // videoMemesForPreview returns the minimal shape the thumbnail backfill needs:
 // every visible video meme's id, stored name, and content type, newest first.

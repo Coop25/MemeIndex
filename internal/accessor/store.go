@@ -226,12 +226,13 @@ type SuggestedTagStore interface {
 
 type PreviewAssetStore interface {
 	ThumbnailDir() string
-	// EnsurePreviewAssets generates the thumbnails missing from ThumbnailDir.
-	// Each meme is one unit of work, run by passing it to step, which may hold
-	// it back (while a restore runs) or refuse it (on shutdown, or after a
-	// restore replaced the memes this pass listed) by returning false without
-	// running it; the pass then stops there and returns nil. A nil step runs
-	// every unit straight away.
+	// EnsurePreviewAssets generates the thumbnails missing from ThumbnailDir
+	// and re-renders ones made to older settings. Each meme is one unit of
+	// work (as is a short cleanup before them), run by passing it to step,
+	// which may hold it back (while a restore runs) or refuse it (on shutdown,
+	// or after a restore replaced the memes this pass listed) by returning
+	// false without running it; the pass then stops there and returns nil. A
+	// nil step runs every unit straight away.
 	EnsurePreviewAssets(ctx context.Context, step func(work func()) bool) error
 }
 
