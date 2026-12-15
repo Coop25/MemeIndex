@@ -1,6 +1,6 @@
 module memeindex
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/Coop25/mediafetch-go v0.1.10
