@@ -322,6 +322,10 @@ type Store interface {
 	// MP3 it was listed with. ErrNotFound means the row was deleted
 	// or its file changed meanwhile, and the caller should discard the .m4b.
 	RecordRemuxedM4B(ctx context.Context, book StoredMP3, m4bPath string, sizeBytes int64) error
+	// RecordRewrittenFile updates the size of an audiobook whose file was
+	// rewritten in place (its index moved to the front). ErrNotFound means the
+	// row was deleted or now points at another file.
+	RecordRewrittenFile(ctx context.Context, id, storagePath string, sizeBytes int64) error
 
 	CreateBookmark(ctx context.Context, audiobookID, userID string, positionSeconds float64, label string) (Bookmark, error)
 	// CreateBookmarkReplacingNearby creates a bookmark and, in the same
@@ -1388,6 +1392,20 @@ func (s *PostgresStore) RecordRemuxedM4B(ctx context.Context, book StoredMP3, m4
 	`, book.ID, m4bPath, M4BMimeType, sizeBytes, RemuxedFilename(book.Filename), book.StoragePath)
 	if err != nil {
 		return fmt.Errorf("record remuxed audiobook: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *PostgresStore) RecordRewrittenFile(ctx context.Context, id, storagePath string, sizeBytes int64) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE audiobooks SET size_bytes = $3
+		WHERE id = $1 AND storage_path = $2
+	`, id, storagePath, sizeBytes)
+	if err != nil {
+		return fmt.Errorf("record rewritten audiobook: %w", err)
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrNotFound
