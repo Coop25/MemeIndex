@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strconv"
+	"strings"
 )
 
 // MP4IndexAfterMedia reports whether an MP4-family file (.m4b, .m4a, .mp4)
@@ -109,13 +112,14 @@ func FaststartMP4Audio(ctx context.Context, inputPath, outputPath string) error 
 		return fmt.Errorf("ffmpeg faststart: %w: %s", err, output)
 	}
 
-	// Both files are MP4s, so both counts come straight from their indexes.
-	sourcePackets, err := probeAudioPacketCount(ctx, inputPath, false)
+	// Every audio track is checked, since every one replaces the original.
+	// Both files are MP4s, so the counts come straight from their indexes.
+	sourcePackets, err := probeAudioPacketCounts(ctx, inputPath)
 	if err == nil {
-		var outputPackets int64
-		outputPackets, err = probeAudioPacketCount(ctx, outputPath, false)
-		if err == nil && (sourcePackets == 0 || sourcePackets != outputPackets) {
-			err = fmt.Errorf("rewritten file has %d audio packets, source has %d", outputPackets, sourcePackets)
+		var outputPackets []int64
+		outputPackets, err = probeAudioPacketCounts(ctx, outputPath)
+		if err == nil && (len(sourcePackets) == 0 || !slices.Equal(sourcePackets, outputPackets) || slices.Contains(sourcePackets, 0)) {
+			err = fmt.Errorf("rewritten file has audio packets %v, source has %v", outputPackets, sourcePackets)
 		}
 	}
 	if err == nil {
@@ -129,4 +133,24 @@ func FaststartMP4Audio(ctx context.Context, inputPath, outputPath string) error 
 		return fmt.Errorf("verify faststart: %w", err)
 	}
 	return nil
+}
+
+// probeAudioPacketCounts returns each audio stream's packet count, in stream
+// order, read from an MP4's index.
+func probeAudioPacketCounts(ctx context.Context, path string) ([]int64, error) {
+	output, err := runProbeCommand(localMediaCommand(ctx, "ffprobe",
+		"-select_streams", "a", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", path))
+	if err != nil {
+		return nil, err
+	}
+	var counts []int64
+	for _, line := range strings.Fields(string(output)) {
+		value, _, _ := strings.Cut(line, ",")
+		count, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("parse packet count %q: %w", line, err)
+		}
+		counts = append(counts, count)
+	}
+	return counts, nil
 }

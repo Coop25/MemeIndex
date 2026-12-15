@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -73,8 +74,10 @@ func TestFaststartMP4AudioMovesIndexFirst(t *testing.T) {
 	}
 	src := filepath.Join(dir, "book.m4b")
 	// The mp4 muxer writes the index last unless told otherwise.
+	// Two audio tracks of different lengths, so dropping or mixing up either fails.
 	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=40:a=0.3", "-i", metadata, "-i", cover,
-		"-map", "0:a", "-map", "2:v", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-c:v", "copy",
+		"-f", "lavfi", "-i", "sine=d=25",
+		"-map", "0:a", "-map", "3:a", "-map", "2:v", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-c:v", "copy",
 		"-disposition:v", "attached_pic", "-f", "mp4", src).CombinedOutput(); err != nil {
 		t.Fatalf("make test m4b: %v: %s", err, out)
 	}
@@ -95,6 +98,14 @@ func TestFaststartMP4AudioMovesIndexFirst(t *testing.T) {
 	}
 	if got.Title != "Faststart Test" || len(got.Chapters) != 2 {
 		t.Fatalf("tags or chapters lost: title %q, %d chapters", got.Title, len(got.Chapters))
+	}
+	srcCounts, err := probeAudioPacketCounts(context.Background(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outCounts, err := probeAudioPacketCounts(context.Background(), out)
+	if err != nil || len(outCounts) != 2 || !slices.Equal(srcCounts, outCounts) {
+		t.Fatalf("audio tracks: rewritten %v, source %v (err %v)", outCounts, srcCounts, err)
 	}
 	if err := ExtractEmbeddedCoverArt(out, filepath.Join(dir, "extracted.jpg")); err != nil {
 		t.Fatalf("embedded cover lost: %v", err)
