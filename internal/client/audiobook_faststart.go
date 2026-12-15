@@ -69,6 +69,9 @@ func (s *Server) faststartAudiobook(ctx context.Context, id, title, path string)
 	if _, _, failed := recentAudiobookRemuxFailure(path); failed {
 		return false
 	}
+	// A rewrite killed mid-write (a crash, not a shutdown, which cleans up)
+	// leaves its output behind; the next pass over the book clears it.
+	_ = os.Remove(faststartTempPath(path))
 	indexLast, err := accessor.MP4IndexAfterMedia(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -81,7 +84,8 @@ func (s *Server) faststartAudiobook(ctx context.Context, id, title, path string)
 	}
 	log.Printf("audiobooks: %s (%s) has its index at the end; moving it to the front", id, title)
 
-	if err := s.swapAudiobookToFaststart(ctx, id, path); err != nil {
+	rewritten, err := s.swapAudiobookToFaststart(ctx, id, path)
+	if err != nil {
 		if ctx.Err() != nil {
 			log.Printf("audiobooks: faststart of %s (%s) interrupted by shutdown; it will be retried", id, title)
 			return false
@@ -90,31 +94,41 @@ func (s *Server) faststartAudiobook(ctx context.Context, id, title, path string)
 		recordAudiobookRemuxFailure(path, err)
 		return false
 	}
+	if !rewritten {
+		// Deleted or replaced meanwhile: nothing left to fix.
+		return false
+	}
 	clearAudiobookRemuxFailure(path)
 	return true
 }
 
-func (s *Server) swapAudiobookToFaststart(ctx context.Context, id, path string) error {
+func faststartTempPath(path string) string {
+	return path + ".faststart.tmp"
+}
+
+// swapAudiobookToFaststart reports whether it replaced the file; false with
+// a nil error means the book was deleted or replaced first.
+func (s *Server) swapAudiobookToFaststart(ctx context.Context, id, path string) (bool, error) {
 	stillCurrent := func() bool {
 		current, err := s.audiobooks.GetAudiobook(ctx, id)
 		return err == nil && current.StoragePath == path
 	}
 	if !stillCurrent() {
-		return nil
+		return false, nil
 	}
-	tmpPath := path + ".faststart.tmp"
+	tmpPath := faststartTempPath(path)
 	if err := accessor.FaststartMP4Audio(ctx, path, tmpPath); err != nil {
-		return err
+		return false, err
 	}
 	// The book may have been deleted or replaced while ffmpeg ran.
 	if !stillCurrent() {
 		_ = os.Remove(tmpPath)
-		return nil
+		return false, nil
 	}
 	info, err := os.Stat(tmpPath)
 	if err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("stat rewritten file: %w", err)
+		return false, fmt.Errorf("stat rewritten file: %w", err)
 	}
 	// Renaming over the original is atomic: a request already streaming
 	// keeps reading the old file, and the next one gets the new file with a
@@ -123,7 +137,7 @@ func (s *Server) swapAudiobookToFaststart(ctx context.Context, id, path string) 
 	// media error and the player reloads at the same position.
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("replace original: %w", err)
+		return false, fmt.Errorf("replace original: %w", err)
 	}
 	// Recording the size is not cancellable, as in swapAudiobookToRemuxedM4B.
 	if err := s.audiobooks.RecordRewrittenFile(context.WithoutCancel(ctx), id, path, info.Size()); err != nil {
@@ -131,10 +145,10 @@ func (s *Server) swapAudiobookToFaststart(ctx context.Context, id, path string) 
 			// Deleted between the check and the rename: the rename put a
 			// file back that nothing references.
 			_ = os.Remove(path)
-			return nil
+			return false, nil
 		}
 		// The file is in place and plays; only the stored size is stale.
 		log.Printf("audiobooks: could not record the new size of %s: %v", id, err)
 	}
-	return nil
+	return true, nil
 }
