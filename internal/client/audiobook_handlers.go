@@ -1331,6 +1331,7 @@ func (s *Server) completeAudiobookUpload(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	s.remuxUploadedAudiobookMP3(record)
+	s.faststartUploadedAudiobook(record)
 
 	writeJSON(w, http.StatusCreated, audiobookJSON(record))
 }
@@ -1493,6 +1494,8 @@ func (s *Server) backfillAudiobookMetadata(ctx context.Context) {
 	// After the metadata pass, which reads tags and cover art from the MP3s
 	// this replaces. Once every MP3 is converted this finds nothing to do.
 	s.remuxStoredAudiobookMP3s(ctx)
+	// Then the books uploaded as M4Bs, whose index may be at the end.
+	s.faststartStoredAudiobooks(ctx)
 }
 
 func (s *Server) withAudiobookMediaAuth(next http.Handler) http.Handler {
