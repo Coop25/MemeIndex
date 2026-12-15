@@ -92,9 +92,10 @@ func FaststartMP4Audio(ctx context.Context, inputPath, outputPath string) error 
 		"ffmpeg",
 		"-y",
 		"-i", inputPath,
-		"-map", "0:a:0",
-		// The embedded cover, if any, goes across too, so the file differs
-		// from the upload only in where its index sits.
+		// Every audio track, not just the first, since the original is
+		// replaced. The embedded cover, if any, goes across too, so the
+		// file differs from the upload only in where its index sits.
+		"-map", "0:a",
 		"-map", "0:v?",
 		"-c", "copy",
 		"-map_metadata", "0",
