@@ -4274,6 +4274,18 @@ body.audiobook-mini-player-open .content-panel::after { display: block; height: 
   .audiobook-mini-player-text { flex-direction: row; align-items: baseline; gap: 8px; }
   .audiobook-mini-player-title { flex-shrink: 1; font-size: 12px; }
   .audiobook-mini-player-subtitle { flex-shrink: 2; }
+
+  /* Keep the +/-30s buttons well clear of play/pause on a phone, where a
+     4-6px gap made it easy to pause by accident while reaching for a skip
+     (or vice versa) one-handed. Play gets its own margin on top of the row
+     gap, so the skips sit ~26px from it while the chapter buttons stay
+     12px out from the skips. Fits within a 320px-wide screen in both the
+     full player and the docked bar. Both selectors are listed so this beats
+     the mini bar's own (0,2,0) gap rule above. */
+  .audiobook-player-controls,
+  .audiobook-mini-player-controls-slot .audiobook-player-controls { gap: 12px; }
+  .audiobook-player-play,
+  .audiobook-mini-player-controls-slot .audiobook-player-play { margin-inline: 14px; }
 }
 
 /* Phone on its side: wider than the 760px mobile breakpoint, so it would
