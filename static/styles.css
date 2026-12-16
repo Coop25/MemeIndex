@@ -4287,6 +4287,15 @@ body.audiobook-mini-player-open .content-panel::after { display: block; height: 
   .audiobook-player-play,
   .audiobook-mini-player-controls-slot .audiobook-player-play { margin-inline: 14px; }
 }
+/* Below ~340px (a folded Fold's 280px cover screen) the row above would be
+   ~278px of fixed-size buttons in ~256px of room and overflow, so ease the
+   spacing back - play still keeps a clear ~16px either side. */
+@media (max-width: 340px) {
+  .audiobook-player-controls,
+  .audiobook-mini-player-controls-slot .audiobook-player-controls { gap: 6px; }
+  .audiobook-player-play,
+  .audiobook-mini-player-controls-slot .audiobook-player-play { margin-inline: 10px; }
+}
 
 /* Phone on its side: wider than the 760px mobile breakpoint, so it would
    otherwise get the desktop layout - a stacked cover, title and two-row
